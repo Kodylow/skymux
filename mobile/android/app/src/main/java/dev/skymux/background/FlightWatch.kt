@@ -15,6 +15,7 @@ import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
 import dev.skymux.flight.FlightRules
 import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.AppPrefs
 import kotlin.concurrent.thread
 
 /** Looks at the Wi-Fi the phone has joined, and offers SkyMux or turns it on. */
@@ -82,8 +83,17 @@ class FlightReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Components.ACTION_WIFI_READY -> FlightAlarm.checkNow(context)
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED ->
+            Intent.ACTION_BOOT_COMPLETED -> {
+                AppPrefs(context).endedOn = false // After a restart, SkyMux waits for the switch.
                 FlightAlarm.rearmAfterRestart(context)
+            }
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                FlightAlarm.rearmAfterRestart(context)
+                // An update ends the app, and Android doesn't start it again.
+                if (AppPrefs(context).endedOn && !VpnState.isOn) {
+                    FlightAssist.start(context, FlightMemory.wasAutomatic(context))
+                }
+            }
             Components.ACTION_FLIGHT_DISMISSED -> FlightMemory.snoozeFlight(context)
             Components.ACTION_SATELLITE_DISMISSED -> FlightMemory.snoozeSatellite(context, dismissed = true)
             Components.ACTION_CANCEL_WAITING -> FlightAssist.stopWaiting(context)
