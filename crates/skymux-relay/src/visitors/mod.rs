@@ -18,7 +18,7 @@ use crate::express;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::owner::Owner;
 use anyhow::{anyhow, Result};
-use limits::{Limits, TooMany, VisitorId};
+use limits::{Limits, TooMany, Visit, VisitorId};
 use ring::hmac;
 use ring::rand::{SecureRandom, SystemRandom};
 use skymux_net::{
@@ -277,6 +277,13 @@ impl Visitors {
         hex(&hmac::sign(&self.secret, id).as_ref()[..16])
     }
 
+    fn visit(&self, id: &VisitorId, url: &Url) -> Visit {
+        let mut visit = Visit::default();
+        let sum = hmac::sign(&self.secret, &[id, url.as_str().as_bytes()].concat());
+        visit.copy_from_slice(&sum.as_ref()[..16]);
+        visit
+    }
+
     pub(crate) async fn serve(&self, tcp: &mut TcpStream, request: &HttpRequest) -> Result<()> {
         let rest = request.path.strip_prefix(HOME).unwrap_or("");
         let mut parts = rest.trim_matches('/').split('/');
@@ -307,6 +314,11 @@ impl Visitors {
         // Pages are sandboxed, so to the browser they are another site and need the key.
         let is_from_here = request.header("sec-fetch-site") == "same-origin"
             || constant_time_eq(key.as_bytes(), own_key.as_bytes());
+        // Safari asks again when someone goes back, and doesn't say that the page was opened from here.
+        let is_back = |url| {
+            let visit = self.visit(&visitor.id, url);
+            self.limits.has_opened(limits::now(), &visit)
+        };
         let html = match read_wanted(&request.query, place.is_some()) {
             _ if request.method == "HEAD" => String::new(),
             Wanted::Start => OwnPage {
@@ -314,14 +326,16 @@ impl Visitors {
                 ..OwnPage::default()
             }
             .render(),
-            Wanted::Page(url) | Wanted::Directly(url) if !is_from_here => OwnPage {
-                home,
-                title: &format!("Read {}?", url.host_str().unwrap_or("this page")),
-                message: "A link brought you here. Check the address before you go on.",
-                typed: url.as_str(),
-                ..OwnPage::default()
+            Wanted::Page(url) | Wanted::Directly(url) if !is_from_here && !is_back(&url) => {
+                OwnPage {
+                    home,
+                    title: &format!("Read {}?", url.host_str().unwrap_or("this page")),
+                    message: "A link brought you here. Check the address before you go on.",
+                    typed: url.as_str(),
+                    ..OwnPage::default()
+                }
+                .render()
             }
-            .render(),
             Wanted::Directly(url) => go_to(&url),
             Wanted::Page(url) => {
                 match self
@@ -378,9 +392,13 @@ impl Visitors {
             Ok(Some((status, page.render())))
         };
         let site = url.host_str().unwrap_or("");
-        let place = self
-            .limits
-            .open(limits::now(), request.peer, visitor.id, site);
+        let place = self.limits.open(
+            limits::now(),
+            request.peer,
+            visitor.id,
+            site,
+            self.visit(&visitor.id, url),
+        );
         let _place = match place {
             Ok(place) => place,
             Err(TooMany::ForNow) => {

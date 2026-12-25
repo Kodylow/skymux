@@ -2,7 +2,7 @@
 //! plane, whose passengers share one, so there are several.
 
 use skymux_net::rate_limit_key;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -10,6 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Random, and says nothing about the person.
 pub(super) type VisitorId = [u8; 16];
+/// Stands for one visitor and one address, and tells neither without the relay's secret.
+pub(super) type Visit = [u8; 16];
 
 const WINDOW: u64 = 10 * 60;
 const DAY: u64 = 24 * 60 * 60;
@@ -45,6 +47,8 @@ struct Counts {
     visitors: HashMap<VisitorId, u32>,
     addresses: HashMap<IpAddr, u32>,
     sites: HashMap<String, u32>,
+    visits: HashSet<Visit>,
+    earlier_visits: HashSet<Visit>,
     open_visitors: HashMap<VisitorId, u32>,
     open_addresses: HashMap<IpAddr, u32>,
 }
@@ -91,6 +95,14 @@ impl Limits {
         }
     }
 
+    /// Whether this visitor opened this address in the last ten to twenty minutes.
+    pub(super) fn has_opened(&self, now: u64, visit: &Visit) -> bool {
+        let counts = lock(&self.counts);
+        let age = (now / WINDOW).saturating_sub(counts.window);
+        (age <= 1 && counts.visits.contains(visit))
+            || (age == 0 && counts.earlier_visits.contains(visit))
+    }
+
     /// Count one more page of `site`, or say why it is one too many.
     pub(super) fn open(
         &self,
@@ -98,6 +110,7 @@ impl Limits {
         address: IpAddr,
         visitor: VisitorId,
         site: &str,
+        visit: Visit,
     ) -> Result<OpenPage, TooMany> {
         let address = rate_limit_key(address);
         let site = site.strip_prefix("www.").unwrap_or(site);
@@ -109,6 +122,9 @@ impl Limits {
             counts.addresses_today.clear();
         }
         if counts.window != now / WINDOW {
+            let last = std::mem::take(&mut counts.visits);
+            let is_next = counts.window + 1 == now / WINDOW;
+            counts.earlier_visits = if is_next { last } else { HashSet::new() };
             counts.window = now / WINDOW;
             counts.visitors.clear();
             counts.addresses.clear();
@@ -127,6 +143,7 @@ impl Limits {
             return Err(TooMany::ForNow);
         }
         counts.today += 1;
+        counts.visits.insert(visit);
         *counts.addresses_today.entry(address).or_default() += 1;
         *counts.visitors.entry(visitor).or_default() += 1;
         *counts.addresses.entry(address).or_default() += 1;
@@ -164,7 +181,7 @@ mod tests {
     ) -> (u32, TooMany) {
         for n in 0.. {
             let (address, visitor, site) = page(n);
-            if let Err(why) = limits.open(now, address, visitor, &site) {
+            if let Err(why) = limits.open(now, address, visitor, &site, id(n)) {
                 return (n, why);
             }
         }
@@ -192,7 +209,7 @@ mod tests {
             )
         });
         assert_eq!(site, (PER_SITE, TooMany::ForNow));
-        assert!(limits.open(WINDOW, HOME, id(0), "a.example").is_ok());
+        assert!(limits.open(WINDOW, HOME, id(0), "a.example", id(0)).is_ok());
     }
 
     #[test]
@@ -202,13 +219,13 @@ mod tests {
         assert_eq!(mine, (5, TooMany::Today));
         let others = |n: u32| (IpAddr::V4((0x0100_0000 + n).into()), id(n), n.to_string());
         assert_eq!(opened(&limits, WINDOW, others), (15, TooMany::Today));
-        assert!(limits.open(DAY, HOME, id(0), "a.example").is_ok());
+        assert!(limits.open(DAY, HOME, id(0), "a.example", id(0)).is_ok());
     }
 
     #[test]
     fn pages_on_their_way_take_places_until_they_end() {
         let limits = Limits::new(1000);
-        let open = |visitor| limits.open(0, PLANE, id(visitor), "a.example");
+        let open = |visitor| limits.open(0, PLANE, id(visitor), "a.example", id(0));
         let mut mine: Vec<_> = (0..OPEN_PER_VISITOR).map(|_| open(0).unwrap()).collect();
         assert!(open(0).is_err());
         let _others: Vec<_> = (OPEN_PER_VISITOR..OPEN_PER_ADDRESS)
@@ -217,5 +234,23 @@ mod tests {
         assert!(open(99).is_err());
         mine.pop();
         assert!(open(0).is_ok());
+    }
+
+    #[test]
+    fn a_visit_is_known_for_ten_to_twenty_minutes() {
+        let limits = Limits::new(1000);
+        let open = |now, visit| drop(limits.open(now, HOME, id(0), "a.example", id(visit)));
+        assert!(!limits.has_opened(0, &id(1)));
+        open(WINDOW - 1, 1);
+        for now in [WINDOW - 1, WINDOW] {
+            assert!(limits.has_opened(now, &id(1)) && !limits.has_opened(now, &id(2)));
+        }
+        assert!(!limits.has_opened(2 * WINDOW, &id(1)));
+        open(WINDOW, 2);
+        assert!(limits.has_opened(2 * WINDOW - 1, &id(1)));
+        open(2 * WINDOW, 3);
+        assert!(!limits.has_opened(2 * WINDOW, &id(1)) && limits.has_opened(2 * WINDOW, &id(2)));
+        open(4 * WINDOW, 4);
+        assert!(!limits.has_opened(4 * WINDOW, &id(3)));
     }
 }

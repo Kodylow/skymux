@@ -373,7 +373,9 @@ the relay does what it would do:
 - **Passing off a page as ours.** Someone could send a link to `/read` that shows a page of theirs
   under this website's name. So a page opens only from this website (`Sec-Fetch-Site`), or with a key
   that the relay put into a page for the same browser (an HMAC of its cookie). Any other link shows
-  the address first and waits for a press of the button. A page can still cover SkyMux's bar with styles of its
+  the address first and waits for a press of the button. An address that the same browser opened here in
+  the last ten to twenty minutes opens again without asking, because Safari does not say that the Back
+  button was used. For that the relay remembers an HMAC of the cookie and the address. A page can still cover SkyMux's bar with styles of its
   own, but it has no place to type a password that would send it anywhere. A search box could ask for
   something private. What looks like an email address or a card number goes to the site directly.
   Search engines are asked not to list these pages.
@@ -381,7 +383,7 @@ the relay does what it would do:
   on each page. An address that may hold a secret is not loaded by the relay but sends the browser to
   the site. Unlike with a client, the relay and any proxy in front of it have seen that address by then.
   Searches go to the search engine from the relay's address. The relay logs no address.
-- **What stays.** The cookie is random, lasts a day and is not stored on the relay beyond the counts of ten minutes.
+- **What stays.** The cookie is random, lasts a day and is not stored on the relay beyond the counts and visits of the last ten to twenty minutes.
   The browser keeps a page for ten minutes, so that going back loads nothing. Someone else at the same
   computer could open it again.
 

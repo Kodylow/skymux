@@ -178,6 +178,16 @@ async fn a_page_arrives_whole_and_its_links_work_for_this_visitor_only() {
     assert!(get(website, &search, &mine).await.text().contains(&text));
     assert_eq!(loads.load(Ordering::Relaxed), before + 2);
 
+    // Safari asks again after going back, and names no website.
+    let back = format!("Sec-Fetch-Site: none\r\nCookie: {cookie}\r\n");
+    assert!(get(website, &read(&url), &back)
+        .await
+        .text()
+        .contains(&text));
+    let unseen = get(website, &read(&format!("{url}other")), &back).await;
+    assert!(unseen.text().contains("Read 127.0.0.1?"));
+    let before = before + 1;
+
     // The same link opens nothing for anyone else.
     let stranger = get(website, &link, FROM_ELSEWHERE).await;
     assert!(stranger.text().contains("Read 127.0.0.1?"));

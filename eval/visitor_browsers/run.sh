@@ -11,3 +11,4 @@ nginx -v; sudo nginx -c $PWD/n.conf || { sed -i 's/ssl; http2 on;/ssl http2;/' n
 sleep 3
 npm init -y >/dev/null; npm i playwright@1 >/dev/null; npx playwright install --with-deps chromium firefox webkit > pw.log 2>&1 || tail -20 pw.log
 node run.js || { cat access.log; exit 1; }
+# again
