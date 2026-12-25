@@ -571,7 +571,7 @@ def pages_load_at_once_after_sleeping(seconds):
 
 def it_comes_back(what):
     def is_back():
-        return app_process() and vpn_is_up()
+        return bool(app_process()) and vpn_is_up()
 
     wait_for("other apps are online", 20, loads)
     wait_for(f"SkyMux is back after {what}", 90, is_back)
@@ -586,7 +586,7 @@ def it_comes_back_when_android_ends_it(_):
     try:
         it_comes_back("a kill")
     finally:
-        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -iE 'restart|died|crash|start' | tail -12"))
+        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -E 'has died|Scheduling restart|Start proc|FGS|FlightAssist' | cut -c1-400 | tail -8"))
         open_app()
 
 
@@ -601,7 +601,7 @@ def it_comes_back_after_an_update(_):
     try:
         it_comes_back("an update")
     finally:
-        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -iE 'restart|died|crash|start' | tail -12"))
+        print(shell("logcat -d -t 3000 | grep -iE 'dev.skymux' | grep -E 'has died|Scheduling restart|Start proc|FGS|FlightAssist' | cut -c1-400 | tail -8"))
         open_app()
 
 
