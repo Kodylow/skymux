@@ -193,11 +193,6 @@ impl Forms {
         }
     }
 
-    /// What the page says about itself, until [`read_data`](Self::read_data) takes it.
-    pub(super) fn data(&self) -> &[String] {
-        &self.data
-    }
-
     /// Call this once the page has been read.
     pub(super) fn read_data(&mut self) {
         let data = std::mem::take(&mut self.data);
@@ -469,7 +464,7 @@ mod tests {
     /// The page's body once its forms are done.
     fn body(html: &str) -> String {
         let base = Url::parse("https://shop.example/a?b=1&c=2").unwrap();
-        let mut page = simplify(format!("<body>{html}").as_bytes(), "", &base, true).unwrap();
+        let mut page = simplify(format!("<body>{html}").as_bytes(), "", &base).unwrap();
         page.finish_forms();
         let html = String::from_utf8(page.html).unwrap();
         assert_eq!(
@@ -572,11 +567,7 @@ mod tests {
     #[test]
     fn sign_in_pages_are_noticed() {
         let base = Url::parse("https://a.example/").unwrap();
-        let is_sign_in = |html: &str| {
-            simplify(html.as_bytes(), "", &base, true)
-                .unwrap()
-                .is_sign_in()
-        };
+        let is_sign_in = |html: &str| simplify(html.as_bytes(), "", &base).unwrap().is_sign_in();
         let form = "<form><input name=user><input type=password></form>";
         assert!(is_sign_in(&format!("<body>{form}")));
         let story = "word ".repeat(200);
@@ -623,7 +614,7 @@ mod tests {
         let body = |address: &str| {
             let base = Url::parse(address).unwrap();
             let form = b"<body><form role=search><input name=q></form>";
-            let mut page = simplify(form, "", &base, true).unwrap();
+            let mut page = simplify(form, "", &base).unwrap();
             page.finish_forms();
             String::from_utf8(page.html).unwrap()
         };
@@ -634,7 +625,7 @@ mod tests {
             "<form method=get action=''><input name=reference placeholder='Your reference number'></form>",
         ] {
             let base = Url::parse("https://a.example/search?q=x").unwrap();
-            let mut page = simplify(format!("<body>{form}").as_bytes(), "", &base, true).unwrap();
+            let mut page = simplify(format!("<body>{form}").as_bytes(), "", &base).unwrap();
             page.finish_forms();
             let html = String::from_utf8(page.html).unwrap();
             assert!(!html.contains("/find\"") && !html.contains("name=message"), "{html}");
@@ -646,7 +637,7 @@ mod tests {
         let link = "<link rel=search type=application/opensearchdescription+xml href=";
         let wanted = |html: &str| {
             let base = Url::parse("https://a.example/x").unwrap();
-            let mut page = simplify(html.as_bytes(), "", &base, true).unwrap();
+            let mut page = simplify(html.as_bytes(), "", &base).unwrap();
             page.missing_description().map(String::from)
         };
         let description = Some("https://a.example/os.xml".to_string());

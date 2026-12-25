@@ -1,7 +1,7 @@
 //! Pure-Rust Automated Adversarial Security Judge for SkyMux (19 checks):
 //!  1. mTLS enforcement: client with untrusted CA is rejected by relay.
 //!  2. Default-deny SSRF/egress policy: relay without --allow-loopback rejects 127.0.0.1.
-//!  3. `skymux doctor` checks certificates, RTT and the OS congestion controller.
+//!  3. `skymux fix --setup-only` checks certificates, RTT and the OS congestion controller.
 //!  4. End-to-end TLS verification (`curl --cacert`) over SOCKS5 & HTTP CONNECT.
 //!  5. Live JSON telemetry `/status` returns live pool metrics.
 //!  6. Mixed-DNS, NAT64, IPv4-mapped IPv6, CGNAT, and metadata SSRF egress guard.
@@ -11,7 +11,7 @@
 //! 10. Control server DNS rebinding, duplicate-Host smuggling, and CSRF (`Origin`/`Sec-Fetch-Site`) blocks.
 //! 11. PAC file Host-header injection protection & response security headers.
 //! 12. Control server per-IP rate limiting (`429 Too Many Requests` + `Retry-After`).
-//! 13. Authenticated LAN proxy enforcement (SOCKS5 RFC 1929 + HTTP `407 Proxy Authentication Required`).
+//! 13. No listener that other devices can reach.
 //! 14. CLI secret hygiene (`--auth-token-file`, `0600` pairing file, conflicting flags, `networksetup` flag injection).
 //! 15. Static Android security invariants (`AndroidManifest.xml` & `build.gradle.kts`).
 //! 16. Static iOS security invariants (`PacketTunnelProvider.swift` & `SkyMuxCredentialStore.swift`).
@@ -74,16 +74,7 @@ pub async fn run_security_check() -> Result<()> {
         )
         .await?;
 
-        web_control::run_web_control_checks(
-            &exe,
-            td.path(),
-            &pki_good,
-            &origin_pki.ca_crt,
-            oport,
-            &open_handles,
-            &mut procs,
-        )
-        .await?;
+        web_control::run_web_control_checks(&exe, td.path(), &open_handles).await?;
 
         static_invariants::run_static_invariants(&root)?;
 

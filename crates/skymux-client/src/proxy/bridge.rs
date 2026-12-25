@@ -70,7 +70,6 @@ pub(super) async fn bridge_stream<S: AppStream>(
                         let _ = l_wr.shutdown().await;
                         break;
                     }
-                    Some(StreamEvent::EdgeResp(_)) | Some(StreamEvent::EdgeRespZstd(_)) => {}
                     Some(StreamEvent::Rst) | None => {
                         S::reset(l_rd, l_wr);
                         break;

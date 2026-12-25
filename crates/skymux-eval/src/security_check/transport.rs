@@ -13,7 +13,6 @@ use std::time::Duration;
 use tokio::process::Command;
 
 pub(super) struct OpenRelayHandles {
-    pub(super) open_port: u16,
     pub(super) http_ok: u16,
     pub(super) ctrl_ok: u16,
 }
@@ -80,13 +79,13 @@ async fn check_frame_oom_cap() -> Result<()> {
     Ok(())
 }
 
-/// One named check from `skymux doctor --json`.
-fn doctor_check(stdout: &[u8], name: &str) -> Result<serde_json::Value> {
+/// One named check from `skymux fix --setup-only --json`.
+fn setup_check(stdout: &[u8], name: &str) -> Result<serde_json::Value> {
     let report: serde_json::Value = serde_json::from_slice(stdout)?;
     report["checks"]
         .as_array()
         .and_then(|checks| checks.iter().find(|c| c["name"] == name).cloned())
-        .ok_or_else(|| anyhow!("doctor has no {name} check: {report}"))
+        .ok_or_else(|| anyhow!("skymux fix has no {name} check: {report}"))
 }
 
 pub(super) async fn run_transport_checks(
@@ -120,10 +119,11 @@ pub(super) async fn run_transport_checks(
         "strict relay did not start"
     );
 
-    // 1. Rogue client (different CA) must fail doctor mTLS handshake
+    // 1. Rogue client (different CA) must fail the mTLS handshake
     let rogue = skymux_cmd(exe)
         .args([
-            "doctor",
+            "fix",
+            "--setup-only",
             "--relay",
             &format!("127.0.0.1:{strict_port}"),
             "--server-name",
@@ -139,8 +139,8 @@ pub(super) async fn run_transport_checks(
         .output()
         .await?;
     ensure!(
-        doctor_check(&rogue.stdout, "Relay")?["outcome"] == "ok"
-            && doctor_check(&rogue.stdout, "Certificates")?["outcome"] == "problem",
+        setup_check(&rogue.stdout, "Relay")?["outcome"] == "ok"
+            && setup_check(&rogue.stdout, "Certificates")?["outcome"] == "problem",
         "FAIL: untrusted client cert was accepted!"
     );
     println!("SEC 1 (mTLS rejects untrusted client cert): PASS");
@@ -215,7 +215,7 @@ pub(super) async fn run_transport_checks(
             "--key",
             &pki_good.join("relay.key").to_string_lossy(),
             "--allow-loopback",
-            "--allow-edge-tls",
+            "--allow-all-ports",
         ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -228,7 +228,8 @@ pub(super) async fn run_transport_checks(
 
     let doc = skymux_cmd(exe)
         .args([
-            "doctor",
+            "fix",
+            "--setup-only",
             "--relay",
             &format!("127.0.0.1:{open_port}"),
             "--server-name",
@@ -243,16 +244,13 @@ pub(super) async fn run_transport_checks(
         ])
         .output()
         .await?;
-    // Only the relay's own checks: the exit code also covers this machine's internet access.
-    let certs = doctor_check(&doc.stdout, "Certificates")?;
+    // Only the relay's own checks: the exit code also covers this machine's ports.
+    let certs = setup_check(&doc.stdout, "Certificates")?;
     ensure!(
         certs["outcome"] == "ok",
-        "doctor rejected good certificates: {certs}"
+        "skymux fix rejected good certificates: {certs}"
     );
-    println!(
-        "SEC 3 (skymux doctor mTLS report): PASS ({})",
-        certs["detail"]
-    );
+    println!("SEC 3 (skymux fix mTLS report): PASS ({})", certs["detail"]);
 
     let socks_ok = free_port()?;
     let http_ok = free_port()?;
@@ -412,9 +410,5 @@ pub(super) async fn run_transport_checks(
     );
     println!("SEC 9 (frame OOM length cap & HTTP proxy 431 header caps): PASS");
 
-    Ok(OpenRelayHandles {
-        open_port,
-        http_ok,
-        ctrl_ok,
-    })
+    Ok(OpenRelayHandles { http_ok, ctrl_ok })
 }

@@ -224,7 +224,6 @@ async fn page_opened_during_a_handoff_survives_losing_every_carrier() {
     let listen = ClientListenConfig {
         socks_listen: socks.to_string(),
         http_listen: "127.0.0.1:0".to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };
@@ -255,7 +254,6 @@ async fn start_http_proxy(pool: &Arc<CarrierPool>) -> SocketAddr {
     let listen = ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: http.to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };
@@ -355,7 +353,6 @@ async fn server_that_speaks_first_is_heard() {
     let listen = ClientListenConfig {
         socks_listen: "127.0.0.1:0".to_string(),
         http_listen: http.to_string(),
-        accel_listen: None,
         control_listen: None,
         ..ClientListenConfig::default()
     };

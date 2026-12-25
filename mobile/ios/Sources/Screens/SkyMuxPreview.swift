@@ -8,7 +8,7 @@ enum SkyMuxPreview {
         case off, permission, declined, connecting, on, slow, boost, reconnecting, failed
         case boostAway = "boost-away", signIn = "sign-in", noInternet = "no-internet"
         case server, serverError = "server-error", settings
-        case savedPages = "saved-pages", packing, lastTrip = "last-trip"
+        case savedPages = "saved-pages", packing
         case shareQuestion = "share-question"
         case fix, fixed
     }
@@ -39,9 +39,6 @@ enum SkyMuxPreview {
                 relayRaw: "wss://home.example.com/mux", serverNameRaw: "home.example.com", authTokenRaw: "preview"
             )
         }
-        if scene == .lastTrip {
-            store.recordTrip(SkyMuxTrip(minutes: 130, stuckReplaced: 14, ended: Date()))
-        }
         if usesServer {
             _ = try? store.saveWsPairing(
                 relayRaw: "wss://relay.example.com/mux",
@@ -63,7 +60,7 @@ enum SkyMuxPreview {
         )
 
         switch scene {
-        case .off, .settings, .lastTrip:
+        case .off, .settings:
             break
         case .fixed:
             model.setBoost(false)
@@ -188,9 +185,9 @@ private final class PreviewTunnel: SkyMuxTunnelControlling {
         if message == .savedPages {
             completion(Data("""
             [{"url": "https://example.com/guide", "title": "City guide", "kind": "picked",
-              "saved_at": 1766400000, "is_unchecked": false, "bytes": 48000},
+              "saved_at": 1766400000, "bytes": 48000},
              {"url": "https://example.com/harbor", "title": "The harbor reopens after ten years", "kind": "linked",
-              "saved_at": 1766400000, "is_unchecked": false, "bytes": 21000}]
+              "saved_at": 1766400000, "bytes": 21000}]
             """.utf8))
             return
         }

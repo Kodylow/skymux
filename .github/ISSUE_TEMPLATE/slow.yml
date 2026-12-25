@@ -16,10 +16,10 @@ body:
     validations:
       required: true
   - type: textarea
-    id: probe
+    id: cause
     attributes:
-      label: Speed test result
-      description: The live comparison in the app, or the output of `skymux doctor`. Remove relay tokens and private addresses.
+      label: What Fix slow internet says
+      description: The result of Fix slow internet in the app, or the output of `skymux fix`. Remove relay tokens and private addresses.
   - type: input
     id: version
     attributes:

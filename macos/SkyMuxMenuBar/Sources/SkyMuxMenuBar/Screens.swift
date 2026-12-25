@@ -91,12 +91,6 @@ struct MainPage: View {
                 }
                 .multilineTextAlignment(.center)
                 .accessibilityElement(children: .combine)
-                if model.state == .off, let summary = model.lastTrip?.summary(now: Date()) {
-                    Text(summary)
-                        .font(.callout).foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
                 if offersBoost {
                     Button("Try Boost") { model.setBoost(true) }.buttonStyle(MainButtonStyle())
                 }
@@ -145,7 +139,6 @@ struct MainPage: View {
             if !offersBoost { boostRow }
             if model.offersExpress { expressRow }
             if model.offersSavedPages { savedPagesRow }
-            speedCheckRow
             RowButton(icon: "list.bullet", title: "Details", action: { model.page = .details }) { Chevron() }
         }
         .padding(.horizontal, -8)
@@ -200,27 +193,6 @@ struct MainPage: View {
             Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true)
         }
         .accessibilityHint("Opens in your browser")
-    }
-
-    private var speedCheckRow: some View {
-        RowButton(icon: "speedometer", title: "Speed check", detail: speedCheckDetail) {
-            Task { await model.runSpeedCheck() }
-        } trailing: {
-            if model.speedCheck == .checking {
-                ProgressView().controlSize(.small).accessibilityHidden(true)
-            }
-        }
-    }
-
-    private var speedCheckDetail: String? {
-        switch model.speedCheck {
-        case .idle: return nil
-        case .needsSkyMux: return "Turn SkyMux on first, to compare."
-        case .checking: return "Checking…"
-        case .failed: return "The check couldn't be completed. Try again."
-        case .done(let result):
-            return "\(result.sentence)\nWithout: \(result.withoutMs) ms. With: \(result.withMs) ms."
-        }
     }
 
     @ViewBuilder private func message(_ notice: Notice) -> some View {

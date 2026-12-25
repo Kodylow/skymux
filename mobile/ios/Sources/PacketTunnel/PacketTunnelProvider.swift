@@ -8,8 +8,6 @@ import SkyMuxFFI
 /// while automatically bypassing airline Wi-Fi captive portals.
 ///
 /// Security defaults:
-/// - The local TLS-terminating 1-RTT Edge listener (`accel_listen`) is omitted unless
-///   explicitly enabled by user preference (`edge_enabled == true`).
 /// - Plaintext `ws://` relay URLs and missing/malformed required fields are rejected
 ///   before starting the embedded engine.
 /// - Relay auth tokens are loaded exclusively from iOS Keychain; plaintext `auth_token`
@@ -25,7 +23,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     private let sharingQueue = DispatchQueue(label: "dev.skymux.PacketTunnel.sharing", qos: .userInitiated)
     private var pathMonitor: NWPathMonitor?
     private var store: SkyMuxCredentialStore?
-    private var started: Date?
 
     /// Only this extension can read the folder, so nothing else learns which pages are in it.
     private static let savedPagesDir = FileManager.default
@@ -59,7 +56,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
                 skymux_stop()
                 store.recordTunnelFailure(error)
             } else {
-                self?.started = Date()
                 self?.watchNetwork()
             }
             completionHandler(error)
@@ -69,11 +65,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func stopTunnel(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
         pathMonitor?.cancel()
         pathMonitor = nil
-        if let started = started,
-           let trip = SkyMuxTrip(started: started, ended: Date(), status: Self.takeString(skymux_status_json())) {
-            store?.recordTrip(trip)
-        }
-        started = nil
         skymux_stop()
         completionHandler()
     }
@@ -107,7 +98,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if case .shareLearning = message {
             queue = sharingQueue
         } else {
-            // A speed check takes many seconds, so it must not hold up status answers.
             queue = messageQueue
         }
         queue.async {
@@ -115,13 +105,10 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             switch message {
             case .status: answer = Self.takeString(skymux_status_json())
             case .diagnostics: answer = Self.takeString(skymux_diagnostics_json())
-            case .speedCheck: answer = Self.takeString(skymux_run_ab_probe(nil, 3))
             case .savedPages: answer = Self.savedPages()
             case .removePage(let url):
                 _ = skymux_remove_saved_page(Self.savedPagesDir, url)
                 answer = Self.savedPages()
-            case .sendPages(let url): answer = self.sendPages(url)
-            case .receivePages: answer = self.receivePages()
             case .packList: answer = Self.packList()
             case .changePackList(let json):
                 _ = skymux_pack_change(Self.savedPagesDir, json)
@@ -137,23 +124,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     private static func savedPages() -> String? {
         takeString(skymux_saved_pages_json(savedPagesDir))
-    }
-
-    /// The folder that the app can open too.
-    private var sharedFolder: URL? {
-        let cfg = (protocolConfiguration as? NETunnelProviderProtocol)?.providerConfiguration
-        return Self.trimmed(cfg?["app_group"]).flatMap(SkyMuxSentPages.folder(appGroup:))
-    }
-
-    private func sendPages(_ url: String?) -> String? {
-        guard let file = sharedFolder.map(SkyMuxSentPages.outgoing(in:)) else { return nil }
-        return skymux_send_pages(Self.savedPagesDir, url, file.path) == 0 ? "sent" : nil
-    }
-
-    private func receivePages() -> String? {
-        guard let file = sharedFolder.map(SkyMuxSentPages.incoming(in:)) else { return nil }
-        // Removes the file first, so one that ends the extension isn't tried again.
-        return Self.takeString(skymux_receive_pages(Self.savedPagesDir, file.path))
     }
 
     private static func packList() -> String? {

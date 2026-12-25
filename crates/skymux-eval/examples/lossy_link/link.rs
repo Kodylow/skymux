@@ -161,14 +161,6 @@ impl Link {
         link
     }
 
-    /// Silently drop every later packet of the flow that has carried the most bytes.
-    pub fn blackhole_busiest_flow(&self) {
-        let mut flows = self.flows.lock().unwrap();
-        if let Some((&port, _)) = flows.bytes.iter().max_by_key(|(_, &bytes)| bytes) {
-            flows.blackholed.insert(port);
-        }
-    }
-
     fn admit(&self, packet: &[u8], downlink: bool) -> bool {
         // TUN devices also emit IPv6 router solicitations.
         if packet[0] >> 4 != 4 {

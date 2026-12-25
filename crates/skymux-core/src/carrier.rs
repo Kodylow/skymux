@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -6,11 +5,10 @@ use anyhow::{anyhow, Result};
 use skymux_net::SendQueue;
 use skymux_proto::session::Outbox;
 use skymux_proto::{Frame, Network};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex};
 use tokio::time::Instant;
 
 use crate::metrics::CarrierSnapshot;
-use crate::stream::StreamEvent;
 
 pub(crate) struct LoadState {
     pub(crate) ewma_rtt_ms: f64,
@@ -54,8 +52,6 @@ pub struct Carrier {
     pub(crate) lane: u32,
     pub(crate) network: Network,
     pub(crate) outbox: Arc<Outbox>,
-    /// Edge requests waiting for their response. Unlike streams, they end with the carrier.
-    pub(crate) edge_requests: Mutex<HashMap<u32, mpsc::Sender<StreamEvent>>>,
     pub(crate) load: Mutex<LoadState>,
     /// Bytes of frames handed to the socket.
     pub(crate) written_bytes: AtomicU64,
@@ -112,9 +108,6 @@ impl Carrier {
         drop(self.lock_send_queue().take());
         if let Some(tx) = self.cancel_tx.lock().await.take() {
             let _ = tx.send(());
-        }
-        for (_, waiting) in self.edge_requests.lock().await.drain() {
-            let _ = waiting.try_send(StreamEvent::Rst);
         }
     }
 

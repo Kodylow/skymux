@@ -60,7 +60,7 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <button id="cancel" class="btn" type="button" hidden></button></form>
 <section class="qa">
 <h2>Questions</h2>
-<details><summary>Will everything be faster?</summary><p>No. Large downloads take as long as before, or longer when the Wi‑Fi loses data.</p></details>
+<details><summary>Will everything be faster?</summary><p>No. Large downloads take as long as before, or longer on poor Wi‑Fi. After 20 GB in 24 hours, Boost slows to 2 Mbps.</p></details>
 <details><summary>How do I cancel Monthly?</summary><p>Enter your pass code above, choose Check pass, then Cancel subscription.</p></details>
 <details><summary>What if I lose my pass code?</summary><p>We cannot recover it. Save it when you get it.</p></details>
 <details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, the pass type, its dates and the Stripe reference that connects it to your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read secure (https) pages.</p></details>
@@ -153,7 +153,6 @@ $('have').onsubmit = async e => {
   try { await show(typed); } catch { says.textContent = 'Could not check the code. Check the Wi‑Fi, then try again.'; }
 };
 
-// The first tap only explains.
 function offerCancel(c, until) {
   const b = $('cancel'), says = $('codeSays');
   let sure = false;

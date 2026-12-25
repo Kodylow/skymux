@@ -831,8 +831,6 @@ Used by:
 - [ciborium-ll 0.2.2](https://github.com/enarx/ciborium)
 - [ciborium 0.2.2](https://github.com/enarx/ciborium)
 - [command-fds 0.3.4](https://github.com/google/command-fds/)
-- [tokio-vsock 0.7.3](https://github.com/rust-vsock/tokio-vsock)
-- [vsock 0.5.5](https://github.com/rust-vsock/vsock-rs)
 
 ~~~text
                                  Apache License

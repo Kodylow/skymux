@@ -1,8 +1,8 @@
 //! Starts a program that reads what strangers wrote, so that one which is taken over gains next to
 //! nothing.
 //!
-//! A page's browser and `ffmpeg` run a stranger's code or read a stranger's file next to the relay's secrets. It cannot open a socket of any
-//! kind, so it reaches no network and no local service. It can read only programs, libraries and
+//! A page's browser runs a stranger's code next to the relay's secrets. It cannot open a socket of
+//! any kind, so it reaches no network and no local service. It can read only programs, libraries and
 //! fonts, and write only to a folder of its own. It cannot see, signal or trace other processes.
 //! The kernel enforces all of it, for the browser and everything it starts, and without privileges.
 
@@ -199,16 +199,6 @@ pub(super) fn new_folder() -> Result<PathBuf> {
     Ok(std::env::temp_dir().join(name))
 }
 
-/// What a program may do with its folder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Files {
-    /// Keep files there.
-    Write,
-    /// Not write at all, there or anywhere else. Nothing else on the machine that fills the disk or
-    /// its shared memory can then end the program, which matters for one that runs for hours.
-    ReadOnly,
-}
-
 /// A running program. Dropping it ends every process it started and deletes its folder.
 pub(super) struct Jailed {
     /// Nothing is sent. Closing it tells the thread that watches the browser to end it.
@@ -223,16 +213,12 @@ impl Jailed {
         folder: PathBuf,
         commands: PipeReader,
         answers: PipeWriter,
-        files: Files,
     ) -> Result<Self> {
         // Canonical, because the rules apply to where a link leads.
         let program = program.canonicalize().context("no such program")?;
         std::fs::create_dir(&folder).context("no folder for the program")?;
         let folder = Folder(folder);
-        let before = match files {
-            Files::Write => Some((rustix::fs::statvfs(&folder.0)?, shared_memory()?)),
-            Files::ReadOnly => None,
-        };
+        let before = (rustix::fs::statvfs(&folder.0)?, shared_memory()?);
         let mut command = Command::new(&program);
         command
             .args(args)
@@ -254,13 +240,10 @@ impl Jailed {
                     child_fd: 4,
                 },
             ])?;
-        let rules = file_rules(&program, &folder.0, files)?;
-        let filters = system_call_filters(files)?;
+        let rules = file_rules(&program, &folder.0)?;
+        let filters = system_call_filters()?;
         // Where the machine allows less already, raising it would be refused.
         let limits = LIMITS.map(|(resource, most)| {
-            // This covers files in memory too, which would show in no measurement.
-            let writes_nothing = resource == Resource::Fsize && files == Files::ReadOnly;
-            let most = if writes_nothing { 0 } else { most };
             let allowed = rustix::process::getrlimit(resource).maximum;
             let limit = Some(allowed.map_or(most, |allowed| allowed.min(most)));
             let limit = Rlimit {
@@ -334,8 +317,8 @@ impl Jailed {
 /// The browser's processes. Dropping this ends them, which takes a few milliseconds.
 struct Running {
     child: Child,
-    /// The disk and the machine's shared memory before the program started, if it can use any.
-    before: Option<(StatVfs, u64)>,
+    /// The disk and the machine's shared memory before the program started.
+    before: (StatVfs, u64),
     /// Last, so that it is deleted once the processes are gone.
     folder: Folder,
 }
@@ -354,9 +337,7 @@ impl Running {
         if bytes > MAX_BYTES {
             return Ok(Some("memory"));
         }
-        let Some((disk_before, shared_before)) = &self.before else {
-            return Ok(None);
-        };
+        let (disk_before, shared_before) = &self.before;
         let disk = rustix::fs::statvfs(&self.folder.0)?;
         let free = |disk: &StatVfs| disk.f_bfree * disk.f_frsize;
         // Not the free ones, which some file systems work out from the free space.
@@ -433,7 +414,7 @@ impl Drop for Folder {
     }
 }
 
-fn file_rules(program: &Path, folder: &Path, files: Files) -> Result<RulesetCreated> {
+fn file_rules(program: &Path, folder: &Path) -> Result<RulesetCreated> {
     let abi = ABI::V3;
     let read = AccessFs::from_read(abi);
     let mut rules = Ruleset::default()
@@ -460,9 +441,6 @@ fn file_rules(program: &Path, folder: &Path, files: Files) -> Result<RulesetCrea
         let access = AccessFs::ReadFile | AccessFs::WriteFile;
         rules = rules.add_rule(PathBeneath::new(PathFd::new(path)?, access))?;
     }
-    if files == Files::ReadOnly {
-        return Ok(rules);
-    }
     // Nothing the program writes can be run.
     let write = AccessFs::from_all(abi) & !AccessFs::Execute;
     Ok(rules.add_rule(PathBeneath::new(PathFd::new(folder)?, write))?)
@@ -474,7 +452,7 @@ fn numbers(call: i64) -> impl Iterator<Item = i64> {
     std::iter::once(call).chain(alias)
 }
 
-fn system_call_filters(files: Files) -> Result<[BpfProgram; 2]> {
+fn system_call_filters() -> Result<[BpfProgram; 2]> {
     let on_argument = |argument, op, value| -> Result<SeccompRule> {
         let condition = SeccompCondition::new(argument, SeccompCmpArgLen::Dword, op, value)?;
         Ok(SeccompRule::new(vec![condition])?)
@@ -542,14 +520,6 @@ fn system_call_filters(files: Files) -> Result<[BpfProgram; 2]> {
     // Calls that programs with 32-bit pointers make under numbers of their own, `ptrace` among them.
     if cfg!(target_arch = "x86_64") {
         refused.extend((0x4000_0000 + 512..0x4000_0000 + 548).map(|n| (n, vec![])));
-    }
-    if files == Files::ReadOnly {
-        // Memory that programs share. One can hold it without it showing as its own, and here
-        // nothing measures the machine's.
-        let shared = libc::MAP_SHARED | libc::MAP_ANONYMOUS;
-        let shared = u64::from(shared.cast_unsigned());
-        let rule = on_argument(3, SeccompCmpOp::MaskedEq(shared), shared)?;
-        refused.extend(numbers(libc::SYS_mmap).map(|n| (n, vec![rule.clone()])));
     }
     // Its flags are out of a filter's reach. Reported as missing, so that callers use `clone`.
     let missing = numbers(libc::SYS_clone3).map(|n| (n, vec![])).collect();

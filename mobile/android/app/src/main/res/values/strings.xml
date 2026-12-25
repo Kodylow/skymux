@@ -12,7 +12,6 @@
     <string name="turn_off">Off</string>
     <string name="settings">Settings</string>
     <string name="details">Details</string>
-    <string name="speed_check">Speed check</string>
     <string name="privacy_policy">Privacy policy</string>
     <string name="report_problem">Report a problem</string>
     <string name="no_browser">No browser found. Open %1$s on any device.</string>
@@ -119,29 +118,6 @@
     <string name="remove_page">Remove %1$s</string>
     <string name="remove_page_title">Remove this page?</string>
     <string name="remove_page_text">To get it back, you\'ll need a connection.</string>
-    <!-- Saved pages between devices, over Quick Share, AirDrop or a cable -->
-    <string name="send_pages">Send to another device</string>
-    <string name="send_all">All of them</string>
-    <string name="not_sent">The pages couldn\'t be sent. Try again.</string>
-    <string name="receive_pages">Add pages from another device</string>
-    <string name="receive_pages_text">SkyMux checks each page with your server before it opens. Add only files you were expecting.</string>
-    <string name="receive_add">Add</string>
-    <string name="receiving">Adding pages…</string>
-    <string name="not_received">That file holds no saved pages.</string>
-    <string name="no_file_picker">This phone has no app for picking files.</string>
-    <string name="unchecked_page_summary">%1$s · %2$s · %3$s · From another device, not checked yet</string>
-    <plurals name="received_added">
-        <item quantity="one">%1$d page added.</item>
-        <item quantity="other">%1$d pages added.</item>
-    </plurals>
-    <plurals name="received_had">
-        <item quantity="one">You had %1$d already.</item>
-        <item quantity="other">You had %1$d already.</item>
-    </plurals>
-    <plurals name="received_left_out">
-        <item quantity="one">%1$d was damaged or didn\'t fit.</item>
-        <item quantity="other">%1$d were damaged or didn\'t fit.</item>
-    </plurals>
 
     <!-- Packing for a flight by itself, and pages that load later -->
     <string name="next_pages">Load the next stories while I read</string>
@@ -255,19 +231,7 @@
     <string name="error_bundle">That setup bundle is incomplete. Copy all of it, then paste again.</string>
     <string name="error_storage">This phone couldn\'t save the settings securely. Restart it, then try again.</string>
 
-    <!-- Speed check -->
-    <string name="speed_intro">Loads a small test page with and without SkyMux, and compares the times on this Wi‑Fi.</string>
-    <string name="speed_needs_on">SkyMux has to be on for this check.</string>
-    <string name="speed_start">Start speed check</string>
-    <string name="speed_again">Check again</string>
-    <string name="speed_better">Pages start %1$s× sooner with SkyMux</string>
-    <string name="speed_loaded">Pages load both ways</string>
-    <string name="speed_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
-    <string name="speed_failed_text">The check couldn\'t be completed, because a test page didn\'t load. Close other VPN or proxy apps, then try again.</string>
-    <string name="speed_without">Without SkyMux</string>
-    <string name="speed_with">With SkyMux</string>
-    <string name="speed_note">Middle result of %1$d page loads each way.</string>
-    <string name="speed_note_direct">One page load each way. Without Boost, SkyMux mostly helps when Wi‑Fi drops data, and one check can\'t show that.</string>
+    <!-- Used on several screens -->
     <string name="turn_on_skymux">Turn on SkyMux</string>
     <string name="seconds">%1$s s</string>
     <string name="milliseconds">%1$d ms</string>
@@ -292,6 +256,11 @@
     <string name="fix_before">Last check: %1$s without SkyMux. Now: %2$s.</string>
     <string name="fix_boost_may_help">Boost may help with this. SkyMux couldn\'t try it here.</string>
     <string name="fix_use_fast_names">Turn on faster lookup</string>
+    <string name="fix_better">Pages start %1$s× sooner with SkyMux</string>
+    <string name="fix_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
+    <string name="fix_without">Without SkyMux</string>
+    <string name="fix_with">With SkyMux</string>
+    <string name="fix_note">Middle result of %1$d page loads each way.</string>
     <string name="fix_wifi_delay">Delay to the router</string>
     <string name="fix_internet_delay">Delay to the internet</string>
     <string name="fix_busy_delay">Delay when busy</string>
@@ -377,8 +346,6 @@
     <string name="shake">Shake to report a problem</string>
     <string name="shake_text">Turbulence can set this off.</string>
     <string name="advanced">Advanced</string>
-    <string name="edge">Edge listener</string>
-    <string name="edge_text">For developers. Opens 127.0.0.1:8081 with Boost, from the next time you turn SkyMux on.</string>
     <string name="version">Version %1$s</string>
 
     <!-- Report a problem -->
@@ -413,4 +380,9 @@
     <string name="words_first">Words first on slow Wi‑Fi</string>
     <string name="read_ahead_unsupported">Update Android System WebView to read ahead</string>
     <string name="reload">Reload</string>
+
+    <!-- The notification after leaving a plane. -->
+    <string name="landed">SkyMux is off</string>
+    <string name="landed_text">You\'ve left the cabin Wi‑Fi</string>
+    <string name="turn_back_on">Turn back on</string>
 </resources>
