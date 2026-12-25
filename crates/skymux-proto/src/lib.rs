@@ -1,3 +1,4 @@
+pub mod trace;
 pub mod api;
 pub mod budget;
 pub mod calls;
