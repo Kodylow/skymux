@@ -312,6 +312,14 @@ int32_t skymux_set_direct_sites(const char *sites_json);
 void skymux_set_metered(int32_t is_metered);
 
 /**
+ * Start or stop loading the text of up to 12 pages that an open Express page links to, so that a tap
+ * shows it at once (non-zero to start). The relay can read those pages, so call it only with what the
+ * person chose, and stop it where data costs money. It is off after every start. Stopping also
+ * forgets the pages that are here. Does nothing when the engine is stopped.
+ */
+void skymux_load_next_pages(int32_t on);
+
+/**
  * Start or stop looking websites up at Cloudflare while there is no relay (non-zero to start), for
  * networks that are slow at it. Cloudflare then learns which sites are opened, and filters in the
  * network's own name server are skipped, so call it only with what the person chose. It is off after

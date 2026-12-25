@@ -221,13 +221,16 @@ never longer than five minutes.
 `skymux run npm install` asks a relay with `--express-pages` which versions npm will want
 (`packages/` in the relay and the client). The relay learns the names and version ranges in the
 project's `package.json`, on the command line and in its lockfile, but no names from a scope that npm
-is set to load from another registry. It answers with names and version numbers only. The client asks
+is set to load from another registry, and no addresses, which can hold a password. It answers with names and version numbers only. The client asks
 `registry.npmjs.org` for the descriptions, with their hashes, over its own TLS connection, and serves them
 to npm on the local proxy's address. So a relay can't bring in a package or a release that the
 registry doesn't have. It can hide releases: npm then picks an older one that fits the range.
 The client always asks for `latest` itself, so this works only for ranges that leave out the latest
-release, and gives no warning. The names in the answer are checked before they become part of an address. Per person,
-two searches run at once, each ends after 60 seconds or 5000 packages, and eight run on a relay. A relay
+release, and gives no warning. The names in the answer are checked before they become part of an address. Anyone can publish a
+package, so its list is input from a stranger: names, ranges, tables and lists each have a limit. Per
+person, two searches run at once and six more wait, still packed. Four run on a relay. Each ends after
+60 seconds, 5000 packages, 128 MB of lists or about a second of choosing, and the computing counts toward the
+same share of the cores as the person's Express pages. A relay
 never sees npm's sign-in, because npm doesn't send it to another address.
 
 `skymux run pip install` involves the relay only as a tunnel. The client serves PyPI's index on the
@@ -240,9 +243,11 @@ names of private packages would then reach PyPI.
 
 `skymux run ssh` sits between the person's terminal and `ssh`, as `script` or `tmux` do, and so handles
 what is typed and shown, passwords included. It keeps the current screen in memory and writes nothing down.
-Letters are drawn before their echo only after an echo since the last Enter, arrow or control key.
-A program that stops echoing in the middle of a line would have what is typed next shown for up to
-two seconds, or three round trips.
+Letters are drawn before their echo only after the echo of a letter or digit since the last Enter, arrow
+or control key, and since the last output that was anything but an echo. So a question for a password ends it.
+A program that stops echoing without any output would have what is typed next shown for up to
+two seconds, or three round trips. So would letters typed ahead of a question for a password, if the
+other side had already echoed the first of them.
 
 All Express pages share the local proxy's address, so the client serves them sandboxed,
 with no scripts or network loads, and never passes on headers or a redirect to a
@@ -368,7 +373,11 @@ checks as those that packing follows, so the same limits hold: words can miss a 
 something, and a website can choose which of its own pages are loaded. The client reads the choice
 again whenever a page arrives. When it is off, or the reader opens another page, the client hangs up
 and the relay stops at once, with at most two pages half loaded. The client drops the pages when the
-choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew.
+choices change. They stay in memory, at most 16 MB, and a tap after five minutes loads anew. In the
+Android app all this is off until the person turns it on, and stops on any network but Wi-Fi that
+costs nothing. While it is on, another app on the phone can open an Express page and so cause these
+visits too, within the relay's limits, and could tell from how fast a page opens that an open one
+links to it.
 
 The client also keeps pieces of recent Express pages, in memory only and for up to an hour, and
 names them to the relay when the next page of the same site is opened. The relay stores nothing for

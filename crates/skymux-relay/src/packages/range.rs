@@ -212,15 +212,18 @@ fn read_all_of(text: &str) -> Option<Vec<Bound>> {
     }
     // An operator may stand apart from its version, as in `>= 1.2`.
     let mut operator = String::new();
+    let (mut has_words, mut has_read) = (false, false);
     for word in text.split_whitespace() {
         operator.push_str(word);
         if operator.ends_with(['<', '>', '=', '~', '^']) {
             continue;
         }
-        read_bounds(&operator, &mut bounds)?;
+        // npm passes over words that it can't read, such as `&&`, as long as it can read one.
+        has_read |= read_bounds(&operator, &mut bounds).is_some();
+        has_words = true;
         operator.clear();
     }
-    operator.is_empty().then_some(bounds)
+    (operator.is_empty() && has_read == has_words).then_some(bounds)
 }
 
 impl Range {
@@ -287,6 +290,7 @@ mod tests {
             ("=v1.2.3", "1.2.3 1.2.3+build", "1.2.4"),
             ("", "1.0.0", "1.0.0-beta"),
             ("*", "0.0.1", "1.0.0-0"),
+            (">= 2 && <= 2.14", "2.0.0 2.14.3", "1.9.0 2.15.0"),
             ("^14 || latest", "14.1.0", "15.0.0"),
         ] {
             let read = Range::read(range).unwrap();

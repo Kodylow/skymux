@@ -15,24 +15,16 @@ import subprocess
 import sys
 import tempfile
 import time
-import xml.etree.ElementTree as ElementTree
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
-APP = "dev.skymux"
+from phone import APP, Screen, adb, full_id, install_helpers, shell
+
 RELAY_PORT = 8444
 SKYMUX = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[2])
 PAGE = "en.wikipedia.org/wiki/Airplane"
-
-
-def adb(*args, timeout=60):
-    done = subprocess.run(["adb", *args], capture_output=True, timeout=timeout, check=False)
-    return done.stdout.decode(errors="replace")
-
-
-def shell(command):
-    return adb("shell", command)
+SCREEN = Screen()
 
 
 def wait_for(what, seconds, check):
@@ -40,7 +32,7 @@ def wait_for(what, seconds, check):
     while not (found := check()):
         if time.monotonic() - started > seconds:
             screenshot("failed")
-            print([node.get("text") for node in screen() if node.get("text")])
+            print([view.get("text") for view in screen() if view.get("text")])
             print(shell("dumpsys jobscheduler dev.skymux | grep -iE '7411|satisfied|required|expedited|metered' | head -30"))
             print(shell(f"cat $(find /data/data/{APP} -name pack.json)"))
             print(shell("logcat -d -t 3000 | grep -iE 'skymux|JobScheduler' | tail -60"))
@@ -51,29 +43,20 @@ def wait_for(what, seconds, check):
 
 
 def screen():
-    text = adb("exec-out", "uiautomator", "dump", "/dev/tty")
-    end = text.rfind("</hierarchy>")
-    return [] if end < 0 else list(ElementTree.fromstring(text[text.index("<?xml") : end + 12]).iter("node"))
+    return SCREEN.ask()
 
 
 def find(name):
-    return next((n.attrib for n in screen() if name in (n.get("resource-id").removeprefix(f"{APP}:id/"), n.get("text"))), None)
+    return next((view for view in screen() if view.get("resource-id") == full_id(name)), None)
 
 
 def shows(text):
-    return any(text in node.get("text") or text in node.get("content-desc") for node in screen())
+    return any(text in view.get("text", "") or text in view.get("content-desc", "") for view in screen())
 
 
 def tap(name, seconds=20):
-    def at_rest():
-        before = find(name)
-        time.sleep(0.1)
-        after = find(name)
-        return after if before and after and before["bounds"] == after["bounds"] else None
-
-    bounds = wait_for(f"button {name}", seconds, at_rest)["bounds"]
-    left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
-    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+    """Taps the view with this id, or with this text if it has spaces."""
+    wait_for(f"button {name}", seconds, lambda: SCREEN.ask(name if " " in name else full_id(name)))
 
 
 def screenshot(name):
@@ -125,7 +108,7 @@ def leave_the_app():
 
 def title():
     view = find("state_title")
-    return view.get("text") if view is not None else ""
+    return view.get("text", "") if view else ""
 
 
 def turn_on_boost(relay_link):
@@ -133,7 +116,7 @@ def turn_on_boost(relay_link):
     tap("use_server")
 
     def is_on():
-        if find("accept") is not None:
+        if find("accept"):
             tap("accept")
         return title() == "On with Boost"
 
@@ -173,7 +156,7 @@ def a_search_loads_over_mobile_data_with_a_yes():
     open_screen("SavedPagesActivity")
     time.sleep(3)
     screenshot("list")
-    print("   ", [node.get("text") for node in screen() if node.get("text")])
+    print("   ", [view.get("text") for view in screen() if view.get("text")])
 
 
 def someone_who_waits_sees_the_page_itself():
@@ -205,6 +188,52 @@ def it_works_while_skymux_is_on(relay_link):
     print("   ", wait_for("the notification after Wi-Fi was turned on", 120, lambda: "elicopter" in (notification() or "") and notification()))
 
 
+def read_in_express(address):
+    """Opens a page as the phone's browser would, and returns it with the seconds until it began."""
+    adb("forward", "tcp:18080", "tcp:8080")
+    url = f"http://127.0.0.1:18080/page?url={quote(address, safe='')}"
+    command = ["curl", "-sN", "-m", "20", "-H", "Host: 127.0.0.1:8080", "-H", "Sec-Fetch-Dest: document"]
+    done = subprocess.run([*command, "-w", "\n%{time_starttransfer}", url], capture_output=True)
+    page, _, seconds = done.stdout.decode(errors="replace").rpartition("\n")
+    assert "<" in page, f"no page: {done}"
+    return page, float(seconds)
+
+
+def the_next_stories_load_only_on_wifi_and_with_a_yes(relay_log):
+    def rounds():
+        return relay_log.read_text(errors="replace").count("pages for later")
+
+    def flip():
+        open_screen("SavedPagesActivity")
+        for _ in range(8):
+            if find("next_switch") is not None:
+                break
+            shell("input swipe 500 1500 500 700 300")
+        screenshot("next-stories")
+        tap("next_switch")
+        time.sleep(1)
+
+    front = "https://hacks.mozilla.org/"
+    read_in_express(front)
+    assert rounds() == 0, "it loaded stories without a yes"
+    flip()
+    networks("data")
+    time.sleep(10)
+    read_in_express(front)
+    assert rounds() == 0, "it used mobile data"
+    networks("wifi", "data")
+    time.sleep(10)
+    page, _ = read_in_express(front)
+    wait_for("the next stories", 30, lambda: rounds() == 1)
+    story = next(unquote(link) for link in re.findall(r'href="/page\?url=([^"]+)"', page) if re.search(r"%2F20\d\d%2F\d\d%2F.+-.+-", link))
+    _, seconds = read_in_express(story)
+    print(f"    {story} began after {seconds:.3f} s", flush=True)
+    flip()
+    before = rounds()
+    read_in_express(front)
+    assert rounds() == before, "it went on after it was turned off"
+
+
 def main():
     adb("root")
     adb("wait-for-device")
@@ -215,10 +244,12 @@ def main():
     networks("wifi", "data")
     adb("logcat", "-c")
     with tempfile.TemporaryDirectory() as folder:
+        install_helpers(folder, "Screen")
         pki = f"{folder}/pki"
         subprocess.run([SKYMUX, "keygen", "--out-dir", pki, "--san", "localhost"], check=True, capture_output=True)
         files = ["--ca-cert", f"{pki}/ca.crt", "--cert", f"{pki}/relay.crt", "--key", f"{pki}/relay.key"]
-        relay = subprocess.Popen([SKYMUX, "relay", "--listen", f"127.0.0.1:{RELAY_PORT}", *files, "--express-pages"], env={**os.environ, "RUST_LOG": "info,skymux_relay::express=debug"})
+        relay_log = Path(folder, "relay.log")
+        relay = subprocess.Popen([SKYMUX, "relay", "--listen", f"127.0.0.1:{RELAY_PORT}", *files, "--express-pages"], env={**os.environ, "RUST_LOG": "info,skymux_relay::express=debug"}, stdout=relay_log.open("w"), stderr=subprocess.STDOUT)
         try:
             # The emulator reaches this computer's own localhost at 10.0.2.2.
             address = f"10.0.2.2:{RELAY_PORT}"
@@ -234,6 +265,7 @@ def main():
                 (a_search_loads_over_mobile_data_with_a_yes, ()),
                 (someone_who_waits_sees_the_page_itself, ()),
                 (it_works_while_skymux_is_on, (link,)),
+                (the_next_stories_load_only_on_wifi_and_with_a_yes, (relay_log,)),
             ):
                 print(check.__name__.replace("_", " "), flush=True)
                 try:
@@ -245,6 +277,8 @@ def main():
                 sys.exit(1)
         finally:
             relay.kill()
+            SCREEN.stop()
+            print("The relay said:", *relay_log.read_text(errors="replace").splitlines()[-60:], sep="\n    ")
             networks("wifi", "data")
 
 

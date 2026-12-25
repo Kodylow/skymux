@@ -7,18 +7,6 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [Unreleased]
 
-### Added
-
-- **Install packages on a plane.** `skymux run npm install` and `skymux run pip install` take a fraction
-  of the time, and pick the same versions. On recordings of real plane Wi-Fi, a small web project
-  installed in 23 seconds instead of 150, and a Python web framework in 35 instead of 176.
-  `skymux run` also works for `git`, AI coding tools and any other program that follows the proxy
-  settings. With npm, the relay learns which packages you install. See
-  [Coding on a plane](docs/coding.md).
-- **Letters show at once in a remote terminal.** With `skymux run ssh my-server`, what you type doesn't
-  wait for its echo from the other side of a satellite. The server needs nothing new. See
-  [A remote terminal](docs/coding.md#a-remote-terminal).
-
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
@@ -51,9 +39,21 @@ downloads are not faster there.
 
 ### Added
 
+- **Install packages on a plane.** `skymux run npm install` and `skymux run pip install` take a fraction
+  of the time, and pick the same versions. On recordings of real plane Wi-Fi, a small web project
+  installed in 23 seconds instead of 150, and a Python web framework in 35 instead of 176.
+  `skymux run` also works for `git`, AI coding tools and any other program that follows the proxy
+  settings. With npm, the relay learns which packages you install. See
+  [Coding on a plane](docs/coding.md).
+- **Letters show at once in a remote terminal.** With `skymux run ssh my-server`, what you type doesn't
+  wait for its echo from the other side of a satellite. The server needs nothing new. See
+  [A remote terminal](docs/coding.md#a-remote-terminal).
 - **Read a page without installing anything.** Someone on slow Wi-Fi opens `/read` on a relay's website
   in any browser, types an address or a search, and gets one small copy of the page. The relay can
   read those pages. It is off until the relay's owner sets `--visitor-pages-per-day`.
+- **Load the next stories while you read, on Android.** While an Express page is open, the app can load
+  the words of up to 12 stories it links to, so a tap shows them at once. Your server can read them, and
+  the site sees those visits. Off until you turn it on under **Express pages**, and only on Wi-Fi.
 - **Pages load when the signal returns, on Android.** When a page or search in SkyMux's browser can't
   open, tap "Load it when I'm online". SkyMux loads it by itself, even after you close the app, and one
   notification opens it. You can have it do this for every page. It never repeats an order or another

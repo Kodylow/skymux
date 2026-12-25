@@ -381,12 +381,11 @@ impl PackageList {
         let wanted = wanted.trim();
         // For looking up what is tagged.
         effort.spend(self.releases.len() + wanted.len())?;
-        if let Some(tagged) = self.tags.get(wanted) {
-            return Ok(self.release(tagged).into_iter().collect());
-        }
         let wanted = if wanted.is_empty() { "*" } else { wanted };
+        // A tag that looks like a range, such as `1.1`, counts as a range.
         let Some(range) = Range::read(wanted) else {
-            return Ok(Vec::new());
+            let tagged = self.tags.get(wanted).and_then(|v| self.release(v));
+            return Ok(tagged.into_iter().collect());
         };
         let supports = |r: &Release, effort: &mut Effort| {
             let (Some(needed), Some(node)) = (&r.node, node) else {
@@ -457,7 +456,7 @@ mod tests {
     #[test]
     fn chooses_like_npm() {
         let list = PackageList::read(
-            br#"{"dist-tags": {"latest": "2.1.0", "next": "3.0.0-rc.1"}, "versions": {
+            br#"{"dist-tags": {"latest": "2.1.0", "next": "3.0.0-rc.1", "2.0": "1.0.0"}, "versions": {
                 "1.0.0": {}, "1.1.0": {"engines": ["node >= 4"]},
                 "1.2.0": {"deprecated": "broken"}, "1.3.0": {"engines": {"node": ">=30"}},
                 "2.0.0": {"dependencies": {"a": "^1", "bad": 3}}, "2.1.0": {"deprecated": false},
@@ -472,6 +471,7 @@ mod tests {
         assert_eq!(names(&list, ""), "2.1.0");
         assert_eq!(names(&list, "next"), "3.0.0-rc.1");
         assert_eq!(names(&list, "2.0.0"), "2.0.0");
+        assert_eq!(names(&list, "2.0"), "2.0.0");
         assert_eq!(names(&list, ">2.1 <3"), "2.2.0");
         // 1.3.0 wants a later Node.js and 1.2.0 is deprecated.
         assert_eq!(names(&list, "^1"), "1.3.0 1.1.0 1.2.0");

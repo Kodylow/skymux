@@ -25,6 +25,11 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("keeps_failed_pages", false)
         set(value) = prefs.edit().putBoolean("keeps_failed_pages", value).apply()
 
+    /** While an Express page is open, load the stories it links to. The server can read them. */
+    var loadsNextPages: Boolean
+        get() = prefs.getBoolean("loads_next_pages", false)
+        set(value) = prefs.edit().putBoolean("loads_next_pages", value).apply()
+
     /** Whether this phone may try settings and share how they did, or null until the person chose. */
     var shareLearning: Boolean?
         get() = if (prefs.contains("share_learning")) prefs.getBoolean("share_learning", false) else null
