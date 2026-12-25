@@ -39,7 +39,8 @@ class ServerCodeTest {
         assertEquals(code, PassCode.parse(" ${code.lowercase()}\n"))
         assertEquals(code, PassCode.parse(code.replace("4E5F-", "4E5F- ")))
         assertNull(PassCode.parse(code.dropLast(5)))
-        assertNull(PassCode.parse(code.replace("0A1B", "OA1B")))
+        assertEquals(code, PassCode.parse(code.replace('-', ' ').replace("0A1B", "OA1B")))
+        assertNull(PassCode.parse(code.replace("0A1B", "KA1B")))
         assertNull(PassCode.parse("482917"))
     }
 

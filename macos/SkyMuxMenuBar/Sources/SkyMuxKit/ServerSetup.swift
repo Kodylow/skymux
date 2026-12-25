@@ -46,12 +46,15 @@ public enum SixDigitCode {
 
 public enum PassCode {
     public static func normalize(_ text: String) -> String? {
-        let code = text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-        let groups = code.split(separator: "-", omittingEmptySubsequences: false)
-        guard groups.count == 9, groups[0] == "SKYMUX",
-              groups.dropFirst().allSatisfy({ $0.count == 4 && $0.allSatisfy("0123456789ABCDEF".contains) })
+        // No code has an O, so that is a 0.
+        let code = text.filter { !$0.isWhitespace && $0 != "-" }.uppercased()
+            .replacingOccurrences(of: "O", with: "0")
+        let digits = Array(code.dropFirst("SKYMUX".count))
+        guard code.hasPrefix("SKYMUX"), digits.count == 32,
+              digits.allSatisfy("0123456789ABCDEF".contains)
         else { return nil }
-        return code
+        let groups = stride(from: 0, to: digits.count, by: 4).map { String(digits[$0..<$0 + 4]) }
+        return "SKYMUX-" + groups.joined(separator: "-")
     }
 }
 
