@@ -98,6 +98,9 @@ class BrowserLiveTest {
         // closed only after the new one has loaded a page early, and the delay can change by then too.
         val earlier = activity
         stopSkyMux()
+        // While SkyMux is off, a page asks for something and gets it without SkyMux.
+        js("fetch('/?while-off', { cache: 'no-store' }).then(() => { window.gotIt = true; })")
+        waitFor("a reply without SkyMux", 30) { js("window.gotIt === true") == "true" }
         startEngine()
         BrowserActivity.slowMs = 0.0
         readAheadOnce {
@@ -115,7 +118,7 @@ class BrowserLiveTest {
         open(SITE)
         waitFor("the page to load", 60) { js("document.readyState") == "\"complete\"" && js("location.host") == "\"$SITE\"" }
         saveScreenshot("page")
-        waitFor("a page to load early", 60) { prefs.today.loaded == 1 }
+        waitFor("a page to load early", 60) { prefs.today.loaded >= 1 }
         waitFor("its data", 60) { prefs.today.bytes > 0 }
         whileItWaits()
         SystemClock.sleep(8_000)

@@ -94,6 +94,7 @@ class BrowserActivity : Page() {
     private var loading: CancellationSignal? = null
     private var aheadUrl: String? = null
     private var delayMs = 0.0
+    private var receivedBefore = 0L
 
     /** Shows the words of every page first, while it is there. */
     private var wordsFirst: ScriptHandler? = null
@@ -164,6 +165,7 @@ class BrowserActivity : Page() {
     override fun onStart() {
         super.onStart()
         visible = true
+        proxied = null // SkyMux may have been off for a while without anyone looking.
         web?.onResume()
         tick()
     }
@@ -329,6 +331,15 @@ class BrowserActivity : Page() {
         useSkyMux(VpnState.isOn)
         Engine.read { engine ->
             if (!visible) return@read
+            if (engine == null) {
+                receivedBefore = Long.MAX_VALUE
+            } else {
+                if (engine.receivedBytes < receivedBefore) { // SkyMux started again.
+                    proxied = null
+                    useSkyMux(VpnState.isOn)
+                }
+                receivedBefore = engine.receivedBytes
+            }
             delayMs = engine?.takeIf { it.healthy > 0 }?.delayMs ?: 0.0
             arrangeWords()
             canExpress = engine.canReachServer && Express.isAllowed(CredentialStore(this).relayAddress())
@@ -348,6 +359,9 @@ class BrowserActivity : Page() {
         val proxy = ProxyController.getInstance()
         if (!on) return proxy.clearProxyOverride(mainExecutor) {}
         val config = ProxyConfig.Builder().addProxyRule("127.0.0.1:8080").addDirect()
+            // After one failed request the WebView goes around SkyMux for five minutes, even if SkyMux is
+            // back at once. It forgets that when the settings change, so they are never the same twice.
+            .addBypassRule("${++proxyChanges}.skymux.invalid")
         FlightDetector.PORTAL_BYPASS_HOSTS.forEach(config::addBypassRule)
         proxy.setProxyOverride(config.build(), mainExecutor) {}
     }
@@ -576,6 +590,8 @@ class BrowserActivity : Page() {
     companion object {
         /** Round trip from which words are worth showing before the rest of a page, as in background.js. */
         internal var slowMs = 200.0
+
+        private var proxyChanges = 0
 
         /** Browsers that haven't been destroyed yet. */
         private val openBrowsers = mutableSetOf<BrowserActivity>()
