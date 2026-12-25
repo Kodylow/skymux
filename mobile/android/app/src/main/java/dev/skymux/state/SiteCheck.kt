@@ -62,6 +62,8 @@ internal class SiteCheck(private val load: (site: String, throughSkyMux: Boolean
                 instanceFollowRedirects = false
                 useCaches = false
                 setRequestProperty("Connection", "close")
+                // By default Android sends the phone's model and version here.
+                setRequestProperty("User-Agent", "SkyMux")
                 try {
                     // Any answer will do. Only its time matters.
                     if (responseCode == NO_ANSWER) null else (System.nanoTime() - started) / 1_000_000
