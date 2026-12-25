@@ -153,11 +153,11 @@
       },
       { passive: true },
     );
-    // The click comes when the button is let go, a moment later.
+    // The click comes when the button is let go, a moment later. That gains nothing on a slow connection.
     document.addEventListener(
       "pointerdown",
       (event) => {
-        const link = linkAt(event);
+        const link = quick && linkAt(event);
         if (link && event.button === 0 && !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) open(link, "immediate");
       },
       { passive: true, capture: true },
