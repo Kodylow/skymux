@@ -131,17 +131,6 @@ def tap(name, seconds=20):
     wait_for(f"button {name}", seconds, lambda: SCREEN.ask(full_id(name)))
 
 
-def old_tap(name, seconds=20):
-    def at_rest():
-        before = find(name)
-        time.sleep(0.1)
-        after = find(name)
-        return after if before and after and before["bounds"] == after["bounds"] else None
-
-    left, top, right, bottom = wait_for(f"button {name}", seconds, at_rest)["bounds"]
-    shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
-
-
 def screenshot(name):
     with open(SHOTS / f"{name}.png", "wb") as file:
         subprocess.run(["adb", "exec-out", "screencap", "-p"], stdout=file, timeout=60, check=False)
@@ -542,37 +531,6 @@ def explain_failure():
     print(shell("dumpsys connectivity requests | grep -i cellular | grep skymux | cut -c1-400"))
     print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)
-
-
-def lab(tap):
-    bad = 0
-    for n in range(30):
-        adb("logcat", "-c")
-        tops = []
-        for _ in range(3):
-            tap("main_switch"); tops.append(find("main_switch")["bounds"][1])
-            time.sleep(0.5)
-            tops.append(find("main_switch")["bounds"][1]); tap("main_switch"); tops.append(find("main_switch")["bounds"][1])
-        time.sleep(3)
-        said = settled_title()
-        print(f"LAB {tap.__name__} {n} {said} {tops}", flush=True)
-        if said != "Off":
-            bad += 1
-            print(adb("logcat", "-d", "-s", "LAB", "SkyMuxVpnService", "AndroidRuntime"))
-            for _ in range(5):
-                if settled_title() == "Off": break
-                tap("main_switch"); time.sleep(3)
-    print(f"LAB {tap.__name__} bad {bad}", flush=True)
-
-
-def switching_lab(relay):
-    print("LAB", [n.get("text") for n in screen() if n.get("text")])
-    lab(old_tap)
-    lab(tap)
-
-
-for part in PARTS:
-    PARTS[part] = [the_phone_works_without_skymux, it_turns_on, boost_turns_on_from_a_link, apps_stay_online_after_a_crash, turning_it_off_restores_the_network, switching_lab]
 
 
 def main():

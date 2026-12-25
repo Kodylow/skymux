@@ -147,7 +147,6 @@ class SkyMuxVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.i("LAB", "command ${intent?.action} state=${VpnState.current}")
         if (intent?.action == Components.ACTION_STOP) {
             stopSkyMux(clearError = true)
             return START_NOT_STICKY

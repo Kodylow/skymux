@@ -84,8 +84,7 @@ class MainActivity : Page() {
         shake = ShakeDetector(this) { open(ReportActivity::class.java) }
         switch = findViewById(R.id.main_switch)
         boostSwitch = findViewById(R.id.boost_switch)
-        switch.setOnCheckedChangeListener { _, on -> android.util.Log.i("LAB", "checked=$on rendering=$rendering state=${VpnState.current}"); if (!rendering) if (on) turnOn() else turnOff() }
-        switch.setOnTouchListener { _, e -> android.util.Log.i("LAB", "touch ${e.actionMasked} checked=${switch.isChecked} at ${e.x},${e.y}"); false }
+        switch.setOnCheckedChangeListener { _, on -> if (!rendering) if (on) turnOn() else turnOff() }
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
