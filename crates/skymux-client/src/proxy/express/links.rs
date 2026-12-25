@@ -7,7 +7,6 @@ use url::Url;
 const MIN_HEADLINE_CHARS: usize = 25;
 /// For languages that put several words into each character.
 const MIN_HEADLINE_BYTES: usize = 45;
-const MAX_PER_PAGE: usize = 12;
 /// Sites name a story's address after its headline or give it a number. Menus lead to short names.
 const MIN_STORY_WORDS: usize = 5;
 const MIN_STORY_DIGITS: usize = 3;
@@ -176,10 +175,11 @@ fn links(html: &str) -> Vec<(Url, String)> {
 
 /// Links in an Express page to stories of the same site, in the order of the page. The relay wrote
 /// `html`, so `accept` must check each address as if someone had typed it. It returns the address
-/// to use, or `None` to pass over the link.
+/// to use, or `None` to pass over the link. Returns at most `most`.
 pub(crate) fn story_links(
     page: &str,
     html: &str,
+    most: usize,
     accept: impl Fn(&str) -> Option<String>,
 ) -> Vec<String> {
     let Ok(page) = Url::parse(page) else {
@@ -217,7 +217,7 @@ pub(crate) fn story_links(
     if stories.len() < MIN_STORIES {
         stories.append(&mut others);
     }
-    stories.truncate(MAX_PER_PAGE);
+    stories.truncate(most);
     stories
 }
 
@@ -268,7 +268,7 @@ mod tests {
             (!url.ends_with("/removed")).then(|| url.to_string())
         };
         assert_eq!(
-            story_links("https://www.news.example/front", &html.concat(), accept),
+            story_links("https://www.news.example/front", &html.concat(), 12, accept),
             [
                 "https://www.news.example/a?id=1",
                 "https://news.example/a?id=1",
@@ -300,7 +300,9 @@ mod tests {
             story(903),
         );
         let stories = |html: &str| {
-            let all = story_links("https://news.example/", html, |url| Some(url.to_string()));
+            let all = story_links("https://news.example/", html, 12, |url| {
+                Some(url.to_string())
+            });
             let name = |url: &String| url.rsplit('/').next().unwrap().to_string();
             all.iter().map(name).collect::<Vec<_>>()
         };

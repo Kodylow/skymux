@@ -1,14 +1,15 @@
-//! Loads the pages that a reader is likely to open next while they read, so that a tap shows one at
-//! once instead of after a trip over the satellite.
+//! Loads the text of the pages that a reader is likely to open next while they read, so that a tap
+//! shows one at once instead of after a trip over the satellite. The pictures follow after the tap.
 //!
 //! The relay can read these pages as it can read any Express page, and their site sees them being
 //! loaded, so nothing loads this way until someone turns it on. They stay in this device's memory
 //! for a few minutes and are never written to its disk.
 
 use super::links::story_links;
+use super::page::{EarlyText, Output};
 use super::receive::ExpressRoute;
 use super::recent::RecentPages;
-use super::save::{load_changes, on_disk, read_page_address};
+use super::save::{load_into, on_disk, read_page_address};
 use crate::lan_share::is_on_iphone_hotspot;
 use crate::pack_list::{Browser, PackList};
 use crate::saved::{SavedPages, StoredPiece};
@@ -16,21 +17,24 @@ use skymux_proto::express::read_picture_piece;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
+use tokio::sync::{oneshot, Semaphore};
 use tokio::task::JoinSet;
 
 /// Pages to load while one is read. Each costs the reader's data, the relay's work and the site's.
-const MAX_AHEAD: usize = 6;
+const MAX_AHEAD: usize = 12;
 /// Half of what the relay allows one person, so that a tap on another page need not wait.
 const PARALLEL: usize = 2;
 /// After this long the page may have changed, so a tap loads it again.
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
+/// Brings a page once the browser has all its text.
+pub(super) type OnText = oneshot::Receiver<Vec<StoredPiece>>;
+
 struct NextPage {
     address: String,
     browser: Browser,
-    pieces: Arc<Vec<StoredPiece>>,
+    pieces: EarlyText,
     loaded: Instant,
 }
 
@@ -65,6 +69,8 @@ pub(super) struct Reader {
     pub(super) saved: SavedPages,
     pub(super) recent: RecentPages,
     pub(super) browser: Browser,
+    /// What the pictures will be called.
+    pub(super) picture_key: [u8; 16],
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -88,7 +94,7 @@ impl NextPages {
     }
 
     /// The page at `address`, if it is here. It stays, because readers go back and forth.
-    pub(super) fn get(&self, address: &str, browser: &Browser) -> Option<Arc<Vec<StoredPiece>>> {
+    pub(super) fn get(&self, address: &str, browser: &Browser) -> Option<EarlyText> {
         let mut state = lock(&self.0);
         state.pages.retain(|page| page.loaded.elapsed() < FRESH_FOR);
         let page = state
@@ -98,15 +104,9 @@ impl NextPages {
         page.map(|page| page.pieces.clone())
     }
 
-    /// Load what the page at `address` links to, unless the reader has moved on. `page` is what
-    /// the relay sent for it.
-    pub(super) fn load_after(
-        &self,
-        turn: Turn,
-        reader: Reader,
-        address: String,
-        page: Vec<StoredPiece>,
-    ) {
+    /// Load what the page at `address` links to, unless the reader has moved on. `page` comes once
+    /// they have all its text.
+    pub(super) fn load_after(&self, turn: Turn, reader: Reader, address: String, page: OnText) {
         // The sizes of what follows a page would tell whoever counts bytes on the way to a sealed
         // server more about it.
         if !reader.saved.is_listed() || reader.route.is_sealed() {
@@ -143,7 +143,7 @@ async fn find_next(saved: &SavedPages, address: String, page: Vec<StoredPiece>) 
             .collect();
         let list = PackList::read(saved);
         let accept = |link: &str| read_page_address(link).filter(|link| !list.skips(link));
-        let mut next = story_links(&address, &String::from_utf8_lossy(&html), accept);
+        let mut next = story_links(&address, &String::from_utf8_lossy(&html), MAX_AHEAD, accept);
         next.retain(|link| !saved.contains(link));
         next
     });
@@ -155,8 +155,12 @@ async fn load(
     turn: Turn,
     reader: Reader,
     address: String,
-    page: Vec<StoredPiece>,
+    page: OnText,
 ) {
+    let Ok(page) = page.await else {
+        // It never came.
+        return;
+    };
     if !is_wanted(&reader).await {
         return;
     }
@@ -164,7 +168,7 @@ async fn load(
     let slots = Arc::new(Semaphore::new(PARALLEL));
     // Dropped with this task, which ends the loads too.
     let mut loads = JoinSet::new();
-    for address in next.into_iter().take(MAX_AHEAD) {
+    for address in next {
         // Before the load starts, so that the first links come first.
         let Ok(slot) = slots.clone().acquire_owned().await else {
             return;
@@ -181,7 +185,14 @@ async fn load(
             let site = host(&address);
             let known = reader.recent.of(&site);
             let known: Vec<_> = known.iter().map(|piece| Some(piece.to_vec())).collect();
-            let loaded = load_changes(&reader.route, &address, &reader.browser, &known).await;
+            let loaded = load_into(
+                Output::Ahead(Vec::new(), reader.picture_key),
+                &reader.route,
+                &address,
+                &reader.browser,
+                &known,
+            )
+            .await;
             let Ok(pieces) = loaded else {
                 // A tap tries again, and then says what is wrong.
                 return;

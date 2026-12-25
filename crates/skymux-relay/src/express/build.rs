@@ -110,6 +110,12 @@ pub(super) async fn build(
     }
     sink.push(text);
     sink.text_done();
+    if req.is_ahead {
+        if let Ok(end) = out.finish() {
+            sink.push(end);
+        }
+        return Ok(None);
+    }
     if let Some(key) = req.picture_key {
         return Ok(Some(PictureQueue {
             slots,

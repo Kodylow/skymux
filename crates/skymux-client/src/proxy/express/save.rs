@@ -152,8 +152,18 @@ pub(super) async fn load_changes(
     browser: &Browser,
     old: &[StoredPiece],
 ) -> Result<Vec<StoredPiece>, SaveError> {
-    let known = KnownPieces::new(old);
-    let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
+    load_into(Output::Keep(Vec::new()), route, url, browser, old).await
+}
+
+/// Load the page into `output`, which is not a browser.
+pub(super) async fn load_into(
+    output: Output<'_>,
+    route: &ExpressRoute,
+    url: &str,
+    browser: &Browser,
+    old: &[StoredPiece],
+) -> Result<Vec<StoredPiece>, SaveError> {
+    let mut page = PageWriter::new(output, KnownPieces::new(old)).map_err(not_loaded)?;
     let received = receive_page(&mut page, route, url, browser, GIVE_UP).await;
     match received.map_err(not_loaded)? {
         None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),

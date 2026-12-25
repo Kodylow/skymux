@@ -42,6 +42,7 @@ pub(crate) use reply::Answer;
 use reply::{send_reply, too_busy};
 use sink::{PageSink, PageState, MAX_UNREAD};
 use skymux_proto::express::{ExpressReply, ExpressRequest, DOCUMENT};
+use skymux_proto::Purpose;
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -179,6 +180,14 @@ pub(crate) async fn answer(
     }
 }
 
+/// What the stream with this request is for.
+pub(crate) fn purpose(request: &[u8]) -> Purpose {
+    match serde_json::from_slice::<ExpressRequest>(request) {
+        Ok(request) if request.is_ahead => Purpose::Background,
+        _ => Purpose::Ordinary,
+    }
+}
+
 /// Answers a request that arrived in a frame.
 pub(crate) async fn serve(
     stream: Arc<RelayStream>,
@@ -189,7 +198,8 @@ pub(crate) async fn serve(
     let mut out = &stream.send;
     let request = serde_json::from_slice::<ExpressRequest>(&request);
     let plays = matches!(&request, Ok(request) if request.plays_video);
-    if !plays {
+    let is_ahead = matches!(&request, Ok(request) if request.is_ahead);
+    if !plays && !is_ahead {
         stream.send.mark_as_page();
     }
     let sent = if !origin.config.express_pages {

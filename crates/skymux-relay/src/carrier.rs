@@ -16,7 +16,7 @@ use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, CrowdStream, CrowdWatch, HostCongestionControl};
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::learning::Note;
-use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
+use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -478,7 +478,8 @@ where
                 }
                 FrameType::ExpressReq => {
                     let sid = frame.stream_id;
-                    match session.open(sid, frame.offset, Purpose::Ordinary, &config) {
+                    match session.open(sid, frame.offset, express::purpose(&frame.payload), &config)
+                    {
                         Opened::New(stream) => {
                             let (origin, owner) = (origin.clone(), owner.clone());
                             if let Ok(request) = serde_json::from_slice(&frame.payload) {

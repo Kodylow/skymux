@@ -143,6 +143,7 @@ async fn ask_for_picture(route: &ExpressRoute, page: PageId, name: u64) {
         user_agent: String::new(),
         accept_language: String::new(),
         is_for_later: false,
+        is_ahead: false,
         known: Vec::new(),
         picture_key: None,
         wanted_picture: Some(name),
@@ -233,12 +234,15 @@ pub(super) async fn receive_page(
         user_agent: browser.user_agent.clone(),
         accept_language: browser.accept_language.clone(),
         is_for_later: page.is_kept(),
+        is_ahead: page.is_ahead(),
         known: page.known_ids(&page_id),
-        picture_key: page.pictures().and_then(Pictures::key),
+        picture_key: page.picture_key(),
         wanted_picture: None,
         plays_video: false,
     };
     let _arriving = page.pictures().map(|pictures| pictures.expect(page_id));
+    // Only now, or the browser could ask for a picture before anyone expects it.
+    page.show_early().await?;
     let mut heard = Instant::now();
     let mut has_connected = false;
     while heard.elapsed() < give_up {

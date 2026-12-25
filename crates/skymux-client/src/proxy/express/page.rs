@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 use url::Url;
 
 /// Every page shares this address, so nothing in one may run, or load anything but the pictures
@@ -156,6 +157,9 @@ impl<'a> KnownPieces<'a> {
     }
 }
 
+/// The text of a page that nobody has opened yet.
+pub(super) type EarlyText = Arc<Vec<StoredPiece>>;
+
 pub(super) enum Output<'a> {
     Browser {
         local: &'a mut TcpStream,
@@ -165,8 +169,14 @@ pub(super) enum Output<'a> {
         pictures: &'a Pictures,
         /// The pieces that went to the browser.
         seen: Vec<Vec<u8>>,
+        /// The text of the page, if it was loaded before the reader asked for it.
+        early: Option<EarlyText>,
+        /// Told the text once the browser has all of it.
+        text: Option<oneshot::Sender<Vec<StoredPiece>>>,
     },
     Keep(Vec<StoredPiece>),
+    /// Only the text, whose pictures will have names under this key.
+    Ahead(Vec<StoredPiece>, [u8; 16]),
 }
 
 /// Unpacks a page and passes it on as it arrives.
@@ -198,7 +208,45 @@ impl<'a> PageWriter<'a> {
     pub(super) fn pictures(&self) -> Option<&'a Pictures> {
         match self.output {
             Output::Browser { pictures, .. } => Some(pictures),
+            Output::Keep(_) | Output::Ahead(..) => None,
+        }
+    }
+
+    pub(super) fn picture_key(&self) -> Option<[u8; 16]> {
+        match self.output {
+            Output::Browser { pictures, .. } => pictures.key(),
+            Output::Ahead(_, key) => Some(key),
             Output::Keep(_) => None,
+        }
+    }
+
+    /// Show the text that is here already, so that only pictures are still to come.
+    pub(super) async fn show_early(&mut self) -> Result<()> {
+        let Output::Browser {
+            local,
+            head,
+            bar,
+            early: Some(early),
+            seen,
+            ..
+        } = &mut self.output
+        else {
+            return Ok(());
+        };
+        send_stored(local, std::mem::take(head), early, bar).await?;
+        seen.extend(early.iter().flatten().cloned());
+        (self.is_started, self.has_all_text) = (true, true);
+        self.tell_text();
+        Ok(())
+    }
+
+    /// The browser has all the text.
+    pub(super) fn tell_text(&mut self) {
+        if let Output::Browser { seen, text, .. } = &mut self.output {
+            if let Some(text) = text.take() {
+                // Nobody may want it.
+                let _ = text.send(seen.iter().cloned().map(Some).collect());
+            }
         }
     }
 
@@ -223,6 +271,11 @@ impl<'a> PageWriter<'a> {
     /// What the request `page_id` calls the pieces that the relay need not send.
     pub(super) fn known_ids(&self, page_id: &[u8; 16]) -> Vec<u64> {
         self.known.ids(page_id)
+    }
+
+    /// Whether nobody has asked for the page yet.
+    pub(super) fn is_ahead(&self) -> bool {
+        matches!(self.output, Output::Ahead(..))
     }
 
     /// Whether the page goes to this device's storage instead of a browser.
@@ -266,12 +319,22 @@ impl<'a> PageWriter<'a> {
                     bar,
                     pictures,
                     seen,
+                    early,
+                    ..
                 } => {
                     let picture = content.as_deref().and_then(read_picture_piece);
                     if let Some((name, picture)) = picture {
-                        self.has_all_text = true;
                         pictures.add(name, Picture::read(picture));
-                        seen.extend(content);
+                        if !std::mem::replace(&mut self.has_all_text, true) {
+                            self.tell_text();
+                        }
+                        if let Output::Browser { seen, .. } = &mut self.output {
+                            seen.extend(content);
+                        }
+                        continue;
+                    }
+                    if early.is_some() {
+                        // The reader has this text, or one from a few minutes ago.
                         continue;
                     }
                     if !std::mem::replace(&mut self.is_started, true) {
@@ -282,7 +345,7 @@ impl<'a> PageWriter<'a> {
                         .await?;
                     seen.extend(content);
                 }
-                Output::Keep(kept) => kept.push(content),
+                Output::Keep(kept) | Output::Ahead(kept, _) => kept.push(content),
             }
         }
         Ok(())
@@ -311,14 +374,18 @@ impl<'a> PageWriter<'a> {
     pub(super) fn into_seen(self) -> Vec<Vec<u8>> {
         match self.output {
             Output::Browser { seen, .. } => seen,
-            Output::Keep(_) => Vec::new(),
+            Output::Keep(_) | Output::Ahead(..) => Vec::new(),
         }
     }
 
     /// The whole page, when it was to be kept.
     pub(super) fn into_kept(self) -> Option<Vec<StoredPiece>> {
         match self.output {
-            Output::Keep(kept) if self.pieces.is_empty() && !kept.is_empty() => Some(kept),
+            Output::Keep(kept) | Output::Ahead(kept, _)
+                if self.pieces.is_empty() && !kept.is_empty() =>
+            {
+                Some(kept)
+            }
             _ => None,
         }
     }

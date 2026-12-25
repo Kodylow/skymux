@@ -29,7 +29,7 @@ use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
 use address::{read_address, relay_address, Address};
 pub(crate) use ahead::NextPages;
-use ahead::{Reader, Turn};
+use ahead::{OnText, Reader, Turn};
 use anyhow::Result;
 use ask::QuestionPages;
 use form_page::{
@@ -49,13 +49,13 @@ use save::{on_disk, refresh, update_all};
 pub(crate) use save::{read_page_address, save_page};
 use send::{file_in_form, MAX_FILE_BYTES};
 pub use send::{receive_pages, send_pages, ReceivedPages};
-use skymux_proto::express::ExpressReply;
+use skymux_proto::express::{ExpressReply, MAX_KNOWN_PIECES};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Notify;
+use tokio::sync::{oneshot, Notify};
 use url::Url;
 use watch::Videos;
 
@@ -592,10 +592,12 @@ impl LocalPages {
             }
             if let Some(copy) = copy {
                 let head = page_head(header(headers, "host"));
-                let page = copy.1.clone();
+                let (text, on_text) = oneshot::channel();
+                // Fails only without the task that waits for it.
+                let _ = text.send(copy.1.clone());
+                self.load_next(turn, &url, &browser, on_text);
                 self.open_saved(local, head, saved, &url, copy, &browser)
                     .await?;
-                self.load_next(turn, &url, &browser, page);
                 return Ok(None);
             }
         }
@@ -620,15 +622,18 @@ impl LocalPages {
         let bar = live_bar(&url, self.saved.is_some());
         let address = relay_address(&url);
         let head = page_head(header(headers, "host"));
-        if let Some(page) = self.next.get(&address, &browser) {
-            send_stored(local, head, &page, &bar).await?;
-            self.load_next(turn, &url, &browser, page.to_vec());
-            return Ok(None);
-        }
+        let early = self.next.get(&address, &browser);
+        let (text, on_text) = oneshot::channel();
+        self.load_next(turn, &url, &browser, on_text);
         // A sealed server's own operator sees sizes, which would show who has been on a site before.
         let recent = (!route.is_sealed()).then_some(&self.recent);
         let site = url.host_str().unwrap_or("");
-        let had = recent.map_or(Vec::new(), |recent| recent.of(site));
+        let mut had: Vec<_> = early
+            .iter()
+            .flat_map(|page| page.iter().flatten().map(|piece| piece[..].into()))
+            .collect();
+        had.extend(recent.map_or(Vec::new(), |recent| recent.of(site)));
+        had.truncate(MAX_KNOWN_PIECES);
         let known = KnownPieces::of(&had);
         let output = Output::Browser {
             local,
@@ -636,16 +641,16 @@ impl LocalPages {
             bar,
             pictures: &self.pictures,
             seen: Vec::new(),
+            early,
+            text: Some(text),
         };
         let mut page = PageWriter::new(output, known)?;
         let received = receive_page(&mut page, route, &address, &browser, GIVE_UP).await;
-        let seen = page.into_seen();
         if matches!(received, Ok(None)) {
-            let page = seen.iter().cloned().map(Some).collect();
-            self.load_next(turn, &url, &browser, page);
+            page.tell_text();
         }
         if let Some(recent) = recent {
-            recent.add(site, seen);
+            recent.add(site, page.into_seen());
         }
         Ok(received?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {
@@ -668,15 +673,18 @@ impl LocalPages {
     }
 
     /// Load what the reader may open next, if they chose that.
-    fn load_next(&self, turn: Turn, url: &Url, browser: &Browser, page: Vec<StoredPiece>) {
-        if let (Some(route), Some(saved)) = (&self.route, &self.saved) {
+    fn load_next(&self, turn: Turn, url: &Url, browser: &Browser, on_text: OnText) {
+        let key = self.pictures.key();
+        if let (Some(route), Some(saved), Some(picture_key)) = (&self.route, &self.saved, key) {
             let reader = Reader {
                 route: route.clone(),
                 saved: saved.clone(),
                 recent: self.recent.clone(),
                 browser: browser.clone(),
+                picture_key,
             };
-            self.next.load_after(turn, reader, relay_address(url), page);
+            self.next
+                .load_after(turn, reader, relay_address(url), on_text);
         }
     }
 

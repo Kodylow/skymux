@@ -38,6 +38,9 @@ pub struct ExpressRequest {
     pub accept_language: String,
     /// The page is for later, so nobody waits for it and it needs no previews of its images.
     pub is_for_later: bool,
+    /// Nobody has asked for the page yet. Only its text comes, and it waits for everything else that
+    /// the connection carries.
+    pub is_ahead: bool,
     /// The [`piece_id`]s of an earlier copy, which [`Piece::Known`] counts into.
     pub known: Vec<u64>,
     /// Give pictures [`picture_address`]es under this key, and send them after the text as

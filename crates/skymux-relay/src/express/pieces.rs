@@ -109,6 +109,7 @@ mod tests {
             user_agent: String::new(),
             accept_language: String::new(),
             is_for_later: false,
+            is_ahead: false,
             known,
             picture_key: None,
             wanted_picture: None,
