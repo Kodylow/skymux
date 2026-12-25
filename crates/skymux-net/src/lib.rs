@@ -30,8 +30,8 @@ pub use security::{
 };
 pub use signed::{open_signed, AuthorKey, Signer};
 pub use socket::{
-    connect, tcp_counters, tune_tcp_stream, HostCongestionControl, PacketSize, SendQueue,
-    SocketTuneReport, TcpCounters,
+    connect, min_round_trip, set_receive_buffer, tcp_counters, tune_tcp_stream,
+    HostCongestionControl, PacketSize, ReceiveBuffer, SendQueue, SocketTuneReport, TcpCounters,
 };
 pub use tls::{
     build_client_tls_config, build_https_client_tls_config, build_https_server_tls_config,

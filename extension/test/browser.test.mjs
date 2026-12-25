@@ -294,6 +294,49 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await until(async () => (await browser.totals())?.opened === 1, "the count of opened pages");
     assert.equal((await browser.totals()).loaded, 1);
   });
+  /** What a mouse does on the small link, without a debugger attached: that would turn early loading off. */
+  const mouse = (type) =>
+    `document.querySelector('#small').dispatchEvent(new PointerEvent('${type}', { bubbles: true, button: 0, pointerType: 'mouse' }))`;
+  const seen = (browser, path) => browser.requests.filter((request) => request.path === path);
+  async function openHome(browser, rtt, more = {}) {
+    Object.assign(browser.skymux, { rtt, more });
+    await browser.open("/");
+    await until(() => browser.evaluate("location.pathname === '/' && document.readyState === 'complete'"), "the front page");
+    await sleep(500);
+  }
+
+  test("asks for a page after a glance at its link on a quick connection, once and only there", async (browser) => {
+    const glance = `${mouse("pointerover")}; void setTimeout(() => document.body.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })), 90)`;
+    await openHome(browser, 600);
+    await browser.evaluate(glance);
+    await sleep(800);
+    assert.equal(seen(browser, "/small-link").length, 0, "a slow connection");
+    await openHome(browser, 40, { extra_network: { on: true } });
+    await browser.evaluate(glance);
+    await sleep(800);
+    assert.equal(seen(browser, "/small-link").length, 0, "mobile data");
+
+    await openHome(browser, 40);
+    await browser.evaluate(glance);
+    await sleep(800);
+    assert.equal(seen(browser, "/small-link").length, 0, "a page that offers to sign out");
+    await browser.evaluate(`document.querySelector('a[href="/logout"]').remove()`);
+    await browser.evaluate(glance);
+    await until(() => seen(browser, "/small-link").length === 1, "the page");
+    assert.equal(seen(browser, "/small-link")[0].early, false, "only the page itself, not everything on it");
+    await browser.pointAt("#small");
+    await until(async () => (await browser.totals())?.loaded === 1, "all of it once the pointer stays");
+    assert.equal(seen(browser, "/small-link").length, 1, "the same copy");
+  });
+
+  test("starts loading when the button goes down, but not a link that does something", async (browser) => {
+    await openHome(browser, 600);
+    await browser.evaluate(mouse("pointerdown"));
+    await until(() => browser.early().includes("/small-link"), "the link that was pressed");
+    await browser.evaluate(mouse("pointerdown").replace("#small", 'a[href="/logout"]'));
+    await sleep(500);
+    assert.equal(seen(browser, "/logout").length, 0);
+  });
 
   test("still guesses when SkyMux now and then answers late", async (browser) => {
     browser.skymux.late = 3;

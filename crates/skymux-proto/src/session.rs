@@ -45,8 +45,6 @@ use crate::frame::{Arrived, Frame, FrameType, Network, Purpose, HEADER_LEN};
 use crate::slots::{Key, Slots};
 use crate::tuning::Changes;
 
-/// Bytes a stream may keep waiting for a carrier. More would only sit in memory.
-const MAX_QUEUED: usize = 256 * 1024;
 /// A stream that was quiet for this long starts over as a new one, because a connection that
 /// loaded a video a minute ago may be loading a page now.
 const QUIET: Duration = Duration::from_secs(1);
@@ -439,14 +437,17 @@ impl SendHalf {
     }
 
     /// Waits until `done` holds for the stream, or it is closed.
-    async fn wait_until(&self, mut done: impl FnMut(&OutStream) -> bool) {
+    async fn wait_until(&self, mut done: impl FnMut(&State, &OutStream) -> bool) {
         loop {
             let changed = self.changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
-            match self.outbox.lock().streams.get(self.key) {
-                Some(stream) if !done(stream) => {}
-                _ => return,
+            {
+                let st = self.outbox.lock();
+                match st.streams.get(self.key) {
+                    Some(stream) if !done(&st, stream) => {}
+                    _ => return,
+                }
             }
             changed.await;
         }
@@ -456,7 +457,7 @@ impl SendHalf {
     /// Wait for it before reading data to send, so that a paused stream does not stop its caller.
     pub async fn ready(&self) {
         loop {
-            self.wait_until(|s| s.queue.end() < s.limit && s.queue.len() < MAX_QUEUED)
+            self.wait_until(|st, s| s.queue.end() < s.limit && s.queue.len() < st.max_queued())
                 .await;
             let full = {
                 let st = self.outbox.lock();
@@ -473,12 +474,12 @@ impl SendHalf {
     /// Waits until at most `left` bytes of the stream have not been sent, or it is over. For a sender
     /// that decides as late as it can what goes next.
     pub async fn nearly_sent(&self, left: usize) {
-        self.wait_until(|s| s.queue.len() <= left).await;
+        self.wait_until(|_, s| s.queue.len() <= left).await;
     }
 
     /// Waits until the stream is over, at either end.
     pub async fn closed(&self) {
-        self.wait_until(|s| s.closed).await;
+        self.wait_until(|_, s| s.closed).await;
     }
 
     /// Adds bytes to the stream. Call [`ready`](Self::ready) first.
@@ -524,12 +525,13 @@ impl SendHalf {
 
     /// Waits until the other end has everything written so far.
     pub async fn drained(&self) {
-        self.wait_until(|s| !s.has_work() && s.in_flight == 0).await;
+        self.wait_until(|_, s| !s.has_work() && s.in_flight == 0)
+            .await;
     }
 
     /// Waits until the other end has everything including the end of the stream.
     pub async fn finished(&self) {
-        self.wait_until(|s| s.closed && !s.has_work() && s.in_flight == 0)
+        self.wait_until(|_, s| s.closed && !s.has_work() && s.in_flight == 0)
             .await;
     }
 
