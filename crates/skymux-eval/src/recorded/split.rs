@@ -78,6 +78,14 @@ impl Splitter {
         plane.set_nodelay(true)?;
         let mut to_ground = self.on_ground.open(conn);
         let to_plane = self.on_plane.open(conn);
+        for way in [&self.up, &self.down] {
+            if way
+                .detour
+                .is_some_and(|(relay, _)| to.ip().octets() == relay)
+            {
+                way.goes_far(conn.into());
+            }
+        }
         let (up_room, down_room) = (room(self.up_room), room(self.down_room));
         self.up
             .push(conn.into(), Item::Piece(conn, Piece::Open(to)));

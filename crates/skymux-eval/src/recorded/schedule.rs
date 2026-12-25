@@ -73,7 +73,9 @@ struct Waiting {
     packet_bytes: usize,
     free_at: f64,
     /// Nothing in a lane overtakes what was sent before it.
-    last_arrival: HashMap<u64, f64>,
+    last_arrival: HashMap<(u64, bool), f64>,
+    /// Split connections to the far relay.
+    far: std::collections::HashSet<u64>,
     random: u64,
     sent: u64,
 }
@@ -88,6 +90,8 @@ pub struct Counters {
 /// One direction of the link.
 pub struct Direction {
     pub is_down: bool,
+    /// Address of a relay that is farther away than the websites, and by how many seconds one way.
+    pub detour: Option<([u8; 4], f64)>,
     track: Track,
     start: Instant,
     from: f64,
@@ -107,6 +111,7 @@ impl Direction {
     pub fn new(track: Track, start: Instant, from: Duration, seed: u64) -> Self {
         Self {
             is_down: seed % 2 == 1,
+            detour: None,
             track,
             start,
             from: from.as_secs_f64(),
@@ -116,6 +121,7 @@ impl Direction {
                 packet_bytes: 0,
                 free_at: 0.0,
                 last_arrival: HashMap::new(),
+                far: Default::default(),
                 random: seed,
                 sent: 0,
             }),
@@ -158,6 +164,11 @@ impl Direction {
         }
         drop(w);
         self.more.notify_one();
+    }
+
+    /// Marks a split connection as one to the far relay.
+    pub fn goes_far(&self, lane: u64) {
+        lock(&self.waiting).far.insert(lane);
     }
 
     pub fn stop(&self) {
@@ -203,9 +214,13 @@ impl Direction {
         self.counters.bytes.fetch_add(len as u64, Relaxed);
         w.free_at = self.track.sent(w.free_at.max(now), len);
         let sent = w.free_at;
+        let far = w.far.contains(&lane)
+            || matches!((&item, self.detour), (Item::Packet(p), Some((relay, _)))
+                if p.get(12..16) == Some(&relay) || p.get(16..20) == Some(&relay));
+        let extra = self.detour.filter(|_| far).map_or(0.0, |(_, s)| s);
         let one_way = |t| match item {
-            Item::Packet(_) => self.track.one_way(t),
-            Item::Piece(..) => self.track.one_way_split(t),
+            Item::Packet(_) => self.track.one_way(t) + extra,
+            Item::Piece(..) => self.track.one_way_split(t) + extra,
         };
         let mut at = sent + one_way(sent);
         let mut lost = self.track.loses(sent, next_unit(&mut w.random));
@@ -227,7 +242,7 @@ impl Direction {
             lost = self.track.loses(again, next_unit(&mut w.random));
         }
         w.sent += 1;
-        let last = w.last_arrival.entry(lane).or_default();
+        let last = w.last_arrival.entry((lane, far)).or_default();
         *last = last.max(at);
         let arrival = Arrival {
             at: *last,

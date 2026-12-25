@@ -25,10 +25,12 @@
   "https://www.gutenberg.org/ebooks/1342",
   "https://www.python.org/"
  ],
- "sites_each": 3,
+ "sites_each": 4,
  "systems": [
   "plain",
-  "skymux"
+  "skymux",
+  "skymux/far",
+  "direct"
  ],
  "workers": 2,
  "budget": 2400,
@@ -49,24 +51,23 @@
  "links": [
   {
    "files": [
-    "plane-geo"
+    "plane-leo"
    ],
    "mbps": [
     0,
-    2
+    9999
    ],
-   "n": 16
+   "n": 7
   },
   {
    "files": [
-    "plane-geo"
+    "car-leo"
    ],
    "mbps": [
-    2,
-    8
+    0,
+    9999
    ],
-   "n": 12,
-   "splits": true
+   "n": 4
   },
   {
    "files": [
@@ -74,10 +75,13 @@
     "car-mobile"
    ],
    "mbps": [
-    0,
-    8
+    8,
+    9999
    ],
-   "n": 14
+   "n": 13
   }
- ]
+ ],
+ "detour": {
+  "far": 25
+ }
 }

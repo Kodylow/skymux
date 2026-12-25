@@ -35,7 +35,7 @@ def one(rec, site, run, system):
     from urllib.parse import quote
     url = f"http://127.0.0.1:8080/page?url={quote(site, safe='')}" if how == "express" else site
     env = dict(os.environ, HOW=how, EXE=exe, BIN=str(BIN), KEYS=str(KEYS), PORT=str(port), WARM=f"{warm:.1f}", NODE=str(NODE), JS=str(HERE / "open.js"), CHROME=str(CHROME), PROXY="127.0.0.1:8080" if how not in ("plain", "ideal", "express") else "-", EXT=str(EXT[opt]) if opt in EXT else "-", LINKS=str(EXT["ext"] / "links.js"), DWELL=str(dwell), PICK=f"{rec}{site}{run}", PIN=PLAN.get("pin", ""), FIRST=PLAN.get("first", ""), EARLY=PLAN.get("early", ""), READ=str(random.Random(f"r{rec}{site}{run}").choice(PLAN["read"])), URL=url, LIMIT="60", LOG=str(log), RUST_LOG="error", SKTRACE=f"{log}.tl", **PLAN.get("env", {}).get(opt, {}))
-    cmd = [BIN / "skymux-dev", "link", file, "--id", r["id"], "--from", f"{at:.2f}", "--seed", str(run + 1), "--internet", PLAN.get("dns", "8.8.8.8"), "--report", f"{log}.j"] + (["--whole-tcp"] if opt == "whole" else []) + ["--", "bash", "-c", INNER]
+    cmd = [BIN / "skymux-dev", "link", file, "--id", r["id"], "--from", f"{at:.2f}", "--seed", str(run + 1), "--internet", PLAN.get("dns", "8.8.8.8"), "--report", f"{log}.j", "--detour-ms", str(PLAN.get("detour", {}).get(opt, 0))] + (["--whole-tcp"] if opt == "whole" else []) + ["--", "bash", "-c", INNER]
     try:
         ran = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=240)
         lines = [l for l in ran.stdout.splitlines() if l.startswith("{")]

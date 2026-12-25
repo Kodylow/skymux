@@ -34,6 +34,9 @@ pub struct Options {
     /// Decides which packets are lost
     #[arg(long, default_value_t = 1)]
     seed: u64,
+    /// How much longer a round trip to this side takes than one to the internet
+    #[arg(long, default_value_t = 0.0)]
+    detour_ms: f64,
     /// Leave TCP whole, even if the plane splits it
     #[arg(long)]
     whole_tcp: bool,
@@ -52,7 +55,7 @@ pub async fn run(options: Options) -> Result<ExitStatus> {
     let mut recording = Recording::load(&options.recording, options.id.as_deref())?;
     recording.splits_tcp &= !options.whole_tcp;
     ensure!(options.from >= 0.0, "--from is negative");
-    let link = Link::start(&recording, options.from, options.seed)?;
+    let link = Link::start(&recording, options.from, options.seed, options.detour_ms)?;
     let _shared = options.internet.map(|_| Shared::start(&link)).transpose()?;
     let status = link.command(&options.command, options.internet)?.wait()?;
     if let Some(path) = options.report {
@@ -77,7 +80,7 @@ struct Link {
 }
 
 impl Link {
-    fn start(recording: &Recording, from: f64, seed: u64) -> Result<Self> {
+    fn start(recording: &Recording, from: f64, seed: u64, detour: f64) -> Result<Self> {
         let from = Duration::try_from_secs_f64(from)?;
         // Several links can run side by side, each with a network of its own.
         let (n, ground_name, ground_tun) = (0..=255)
@@ -94,12 +97,11 @@ impl Link {
         let start = Instant::now();
         let direction = |down| {
             let track = Track::new(recording, down);
-            Arc::new(Direction::new(
-                track,
-                start,
-                from,
-                seed * 2 + u64::from(down),
-            ))
+            let mut way = Direction::new(track, start, from, seed * 2 + u64::from(down));
+            if detour > 0.0 {
+                way.detour = Some((ground_address.octets(), detour / 2000.0));
+            }
+            Arc::new(way)
         };
         let link = Self {
             plane,
