@@ -431,6 +431,80 @@ def apps_stay_online_after_a_crash(_):
     every_app_is_online(5)
 
 
+def vpn_is_up():
+    return bool(re.search(r"\btun\d", shell("ip -br addr")))
+
+
+def app_process():
+    return shell(f"pidof {APP}").strip()
+
+
+def signal_app(name):
+    # The app is built for debugging, so the shell may act as it.
+    print(f"    {name} {app_process()}: {shell(f'run-as {APP} kill -{name} {app_process()}').strip() or 'sent'}")
+
+
+def it_says_so_when_the_phone_is_offline(_):
+    try:
+        shell("svc wifi disable; svc data disable")
+        wait_for("it says No internet", 15, lambda: title() == "No internet")
+    finally:
+        shell("svc wifi enable; svc data enable")
+    wait_for("On", 60, lambda: (title() or "").startswith("On"))
+    every_app_is_online()
+
+
+def it_works_with_private_dns(_):
+    try:
+        shell("settings put global private_dns_specifier dns.google; settings put global private_dns_mode hostname")
+        time.sleep(5)
+        wait_for("an app that ignores the proxy", 30, loads)
+        wait_for("an app that uses the proxy", 30, lambda: loads(proxy=True))
+        # A new network, so that Android has to find the provider again.
+        shell("svc wifi disable")
+        time.sleep(3)
+        wait_for("the same on mobile data", 30, loads)
+    finally:
+        shell("settings put global private_dns_mode opportunistic; svc wifi enable")
+    time.sleep(5)
+    every_app_is_online()
+
+
+def saving_battery_or_data_stops_nothing(_):
+    try:
+        shell("svc wifi disable; cmd netpolicy set restrict-background true")
+        shell("cmd battery unplug; cmd power set-mode 1; input keyevent HOME")
+        time.sleep(10)
+        every_app_is_online()
+        shell("input keyevent SLEEP")
+        print("    " + shell("dumpsys deviceidle force-idle deep").strip())
+        time.sleep(10)
+        every_app_is_online()
+    finally:
+        shell("dumpsys deviceidle unforce; cmd power set-mode 0; cmd battery reset; svc wifi enable")
+        shell("cmd netpolicy set restrict-background false; input keyevent WAKEUP; wm dismiss-keyguard")
+        open_app()
+    every_app_is_online()
+
+
+def pages_load_at_once_after_sleeping(seconds):
+    """Android stops every program while the phone sleeps. An alarm then wakes it with the screen off."""
+
+    def check(_):
+        signal_app("STOP")
+        try:
+            time.sleep(seconds)
+        finally:
+            signal_app("CONT")
+        reply = load(seconds=20)
+        print(f"    first page: {reply}")
+        assert reply.status == "204" and float(reply.seconds) < 5, reply
+        every_app_is_online(5)
+
+    check.__name__ = f"pages_load_at_once_after_{seconds}_s_asleep"
+    return check
+
+
 def turning_it_off_restores_the_network(_):
     tap("main_switch")
     wait_for("Off", 10, lambda: title() == "Off")
@@ -478,6 +552,16 @@ PARTS = {
         it_turns_on,
         boost_turns_on_from_a_link,
         mobile_data_helps_only_while_it_may,
+    ],
+    "real-life": [
+        the_phone_works_without_skymux,
+        it_turns_on,
+        it_says_so_when_the_phone_is_offline,
+        it_works_with_private_dns,
+        boost_turns_on_from_a_link,
+        saving_battery_or_data_stops_nothing,
+        pages_load_at_once_after_sleeping(20),
+        pages_load_at_once_after_sleeping(100),
     ],
     "changes": [
         the_phone_works_without_skymux,
