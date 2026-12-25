@@ -44,3 +44,4 @@ libc = "0.2"
 [dev-dependencies]
 futures-util.workspace = true
 skymux-service.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
