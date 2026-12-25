@@ -81,7 +81,8 @@ jobs:
             # wrong graphics code, and Android's display crashes again and again.
             grep -r '^target=' "$ANDROID_AVD_HOME"
             sed -i 's/^target=.*/target=android-37.2/' "$ANDROID_AVD_HOME/skymux.ini"
-            "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 >emulator.log 2>&1 &
+            # android-vpn.yml says why Wi-Fi stays out of netsimd.
+            "$ANDROID_HOME/emulator/emulator" -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 -feature -WiFiPacketStream >emulator.log 2>&1 &
             sleep 5 && kill -0 $! # Stops here when the emulator can't start.
           }
           (yes || true) | "$tools/sdkmanager" "ndk;$NDK_VERSION" "cmake;$CMAKE_VERSION" >/dev/null

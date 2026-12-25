@@ -580,7 +580,7 @@ def explain_failure():
     print([text[:120] for node in screen() if (text := node.get("text"))])
     print("\n".join(shell("logcat -d -b crash").splitlines()[-25:]))
     print(shell("dumpsys activity activities | grep -m 3 ResumedActivity"))
-    print(shell("ip -br addr | grep UP; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
+    print(shell("ip -br addr; dumpsys connectivity | grep -m 12 NetworkAgentInfo"))
     print(shell("dumpsys connectivity requests | grep -i cellular | grep skymux | cut -c1-400"))
     print(shell("logcat -d -t 4000 | grep -iE 'skymux|DEBUG  |vpn|FATAL|ActivityTaskManager' | grep -vE 'AppsFilter|Ims|Satellite' | cut -c1-260 | tail -80"))
     print("::endgroup::", flush=True)

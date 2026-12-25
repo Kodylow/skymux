@@ -132,9 +132,12 @@ jobs:
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd -n skymux -k "$SYSTEM_IMAGE" -d pixel_6
           adb start-server
+          # Without that feature the emulator runs Wi-Fi itself. netsimd, the program that does it otherwise,
+          # is started again when it dies, but the phone's Wi-Fi never comes back.
           sudo setpriv --reuid "$(id -u)" --regid emulated --init-groups \
             env HOME="$HOME" ANDROID_HOME="$ANDROID_HOME" ANDROID_AVD_HOME="$ANDROID_AVD_HOME" PATH="$PATH" \
             emulator -avd skymux -no-window -no-audio -no-boot-anim -no-snapshot -partition-size 8192 -gpu swiftshader_indirect -memory 4096 \
+            -feature -WiFiPacketStream \
             >emulator.log 2>&1 &
 
       - name: Wait for the app and the relay
@@ -156,7 +159,7 @@ jobs:
           adb shell 'getprop sys.boot_completed; getprop sys.system_server.start_count; uptime'
 
       - name: Use the VPN
-        run: python3 -u mobile/android/test-vpn.py vpn-test/skymux screenshots "$PART"
+        run: python3 -u mobile/android/test-vpn.py vpn-test/skymux screenshots "$PART" || { tail -30 emulator.log; exit 1; }
         env:
           PART: ${{ matrix.part }}
 
