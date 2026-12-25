@@ -424,10 +424,16 @@ async fn text_does_not_wait_long_for_a_late_stylesheet() {
     });
     let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
     let all = ["p{a:import}", "p{b:late}", "p{b:soon}", "p{c:own}"].concat();
-    // Pictures apart, pictures inside the page, and a page to save.
-    let modes = [(Some([3; 16]), false), (None, false), (None, true)];
-    for (sid, (picture_key, is_for_later)) in (1..).step_by(2).zip(modes) {
-        let request = ExpressRequest {
+    // Pictures apart, pictures inside the page, a page to save, and one that nobody asked for yet.
+    let modes = [
+        (Some([3; 16]), false, false),
+        (None, false, false),
+        (None, true, false),
+        (None, false, true),
+    ];
+    for (sid, (picture_key, is_for_later, is_ahead)) in (1..).step_by(2).zip(modes) {
+        let has_reader = !is_for_later && !is_ahead;
+        let mut request = ExpressRequest {
             page_id: [230 + sid as u8; 16],
             offset: 0,
             url: url.clone(),
@@ -438,14 +444,14 @@ async fn text_does_not_wait_long_for_a_late_stylesheet() {
             picture_key,
             wanted_picture: None,
             plays_video: false,
-            ahead: Vec::new(),
+            ahead: Vec::from_iter(is_ahead.then(|| url.clone())),
         };
         let payload = serde_json::to_vec(&request).unwrap();
         carrier.send(&Frame::express(sid, payload.into())).await;
         let mut document = Vec::new();
-        if is_for_later {
+        if !has_reader {
             let early = carrier.next(Duration::from_secs(2)).await;
-            assert!(early.is_none(), "a page to save came without its styles");
+            assert!(early.is_none(), "a page came without its styles");
         } else {
             let frame = carrier.next(Duration::from_secs(4)).await;
             document.extend_from_slice(&frame.expect("no text without the stylesheet").payload);
@@ -456,6 +462,14 @@ async fn text_does_not_wait_long_for_a_late_stylesheet() {
             assert!(start.contains("<p>Hello") && start.contains("p{b:soon}p{c:own}"));
             assert!(!start.contains("late"), "{start}");
         }
+        if picture_key.is_some() {
+            // The connection breaks before the style is there, and the client comes back on another.
+            carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+            request.offset = document.len() - 1;
+            let payload = serde_json::to_vec(&request).unwrap();
+            carrier.send(&Frame::express(sid, payload.into())).await;
+            assert_eq!(document.remove(0), DOCUMENT);
+        }
         release.add_permits(1);
         loop {
             let frame = carrier.next(Duration::from_secs(15)).await.unwrap();
@@ -464,12 +478,16 @@ async fn text_does_not_wait_long_for_a_late_stylesheet() {
             }
             document.extend_from_slice(&frame.payload);
         }
-        assert_eq!(document.remove(0), DOCUMENT);
+        if picture_key.is_some() {
+            assert_eq!(document.remove(request.offset), DOCUMENT);
+        } else {
+            assert_eq!(document.remove(0), DOCUMENT);
+        }
         let html = unpack(&document);
         let last = html.rsplit("<style>").next().unwrap();
         assert!(last.starts_with(&all), "{html}");
         let styles = html.matches("<style>").count();
-        assert_eq!(styles, if is_for_later { 1 } else { 2 }, "{html}");
+        assert_eq!(styles, if has_reader { 2 } else { 1 }, "{html}");
     }
 }
 

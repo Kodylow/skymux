@@ -16,6 +16,7 @@ use skymux_proto::express::{picture_address, picture_name, ExpressReply, Express
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::time::Instant;
 use tracing::debug;
 use url::Url;
 
@@ -66,6 +67,7 @@ pub(super) async fn build(
         pieces,
         slots,
         page,
+        css: sent,
         mut stylesheets,
     } = text;
     let compressed = loader.cpu.run(move || {
@@ -89,9 +91,10 @@ pub(super) async fn build(
     if !req.is_for_later && stylesheets.load_late().await {
         let (style_known, sheets) = (known.clone(), stylesheets.in_order());
         let compressed = loader.cpu.run(move || {
-            let style = html::style_element(&styles::rules(&page, &sheets));
             let mut pieces = Vec::new();
-            style_known.write_text(style.as_bytes(), &mut pieces);
+            if let Some(style) = styles::late(&page, &sheets, &sent) {
+                style_known.write_text(style.as_bytes(), &mut pieces);
+            }
             let style = out.add(&pieces)?;
             std::io::Result::Ok((out, style))
         });
@@ -188,12 +191,14 @@ pub(super) struct Text {
     slots: Vec<Slot>,
     /// What the styles that are still missing need.
     page: Page,
+    /// The rules that go with the text.
+    css: String,
     stylesheets: Stylesheets,
 }
 
-/// Load the page at `address` with its styles, or if it has a reader, those that come soon. Its pictures get names under `picture_key`, if there
-/// is one, and its links lead to `home` on the website, if that is where someone reads it. An error is
-/// the reply to send instead of the page.
+/// Load the page at `address` with its styles, or if it has a reader, those that come soon. Its
+/// pictures get names under `picture_key`, if there is one, and its links lead to `home` on the
+/// website, if that is where someone reads it. An error is the reply to send instead of the page.
 pub(super) async fn load_text(
     address: &str,
     loader: &Loader,
@@ -203,7 +208,9 @@ pub(super) async fn load_text(
     home: Option<String>,
 ) -> Result<Text, ExpressReply> {
     let url = Url::parse(address).map_err(|_| failed("That address is not valid."))?;
+    let asked = Instant::now();
     let (url, resp) = loader.load(url, usize::MAX).await.map_err(|e| failed(&e))?;
+    let answer_time = asked.elapsed();
     let original = ExpressReply::OpenOriginal {
         url: url.to_string(),
     };
@@ -247,7 +254,7 @@ pub(super) async fn load_text(
     let search = async { described::load(loader.clone(), description?).await };
     let styles = async {
         if abilities.has_reader {
-            stylesheets.load_soon().await;
+            stylesheets.load_soon(answer_time).await;
         } else {
             stylesheets.load().await;
         }
@@ -256,22 +263,24 @@ pub(super) async fn load_text(
     page.add_search(search);
     let (known, sheets) = (known.clone(), stylesheets.in_order());
     let pieces = loader.cpu.run(move || {
-        page.add_css(&styles::rules(&page, &sheets));
+        let css = styles::rules(&page, &sheets);
+        page.add_css(&css);
         page.finish_forms();
         if let Some(home) = home {
             page.html = website::lead_through(&page.html, &home);
         }
         let mut pieces = Vec::new();
         known.write_page(&page.html, &mut pieces);
-        (page, pieces)
+        (page, css, pieces)
     });
     let pieces = pieces.await;
-    let (page, pieces) =
+    let (page, css, pieces) =
         pieces.ok_or_else(|| failed("The SkyMux server could not prepare this page."))?;
     Ok(Text {
         pieces,
         slots,
         page,
+        css,
         stylesheets,
     })
 }

@@ -1,7 +1,7 @@
 //! Loads a page's stylesheets, and makes one style of the rules that the page can use.
 
 use super::css;
-use super::html::Page;
+use super::html::{style_element, Page};
 use super::loader::{Loader, Response};
 use bytes::Bytes;
 use futures_util::future::BoxFuture;
@@ -15,8 +15,10 @@ use url::Url;
 /// How long the text waits for stylesheets when somebody wants to read it. A working site 200 ms away
 /// needs 1 second for a new connection and 100 KB, and one 300 ms away needs 1.5.
 const GRACE: Duration = Duration::from_millis(1500);
-/// How long the page may still get them, from the same moment.
-const LATEST: Duration = Duration::from_secs(5);
+/// A site that was slow to send the page gets more time, because its stylesheets are probably slow too
+/// and not lost: this many times as long as the page took, up to [`MAX_GRACE`].
+const PAGE_TIMES: u32 = 3;
+const MAX_GRACE: Duration = Duration::from_secs(3);
 const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
@@ -58,18 +60,16 @@ impl Stylesheets {
         self.load_at_once(PARALLEL_FETCHES).await;
     }
 
-    /// Load those that come soon.
-    pub(super) async fn load_soon(&mut self) {
-        let soon = self.started + GRACE;
-        let _ = timeout_at(soon, self.load()).await;
+    /// Load those that come soon, for a page that took `answer_time`.
+    pub(super) async fn load_soon(&mut self, answer_time: Duration) {
+        let _ = timeout_at(self.started + grace(answer_time), self.load()).await;
     }
 
-    /// Load more of those that are missing. Returns whether any came.
+    /// Load those that are missing. Returns whether any came.
     pub(super) async fn load_late(&mut self) -> bool {
-        let (before, latest) = (self.here.len(), self.started + LATEST);
+        let before = self.here.len();
         // Some may still wait behind others that will never answer.
-        let load = self.load_at_once(2 * PARALLEL_FETCHES);
-        let _ = timeout_at(latest, load).await;
+        self.load_at_once(2 * PARALLEL_FETCHES).await;
         self.here.len() > before
     }
 
@@ -110,6 +110,17 @@ impl Stylesheets {
     }
 }
 
+fn grace(answer_time: Duration) -> Duration {
+    (answer_time * PAGE_TIMES).clamp(GRACE, MAX_GRACE)
+}
+
+/// One style with all of the page's rules, to follow a text that had only those in `sent`. `None` if
+/// the page would look no different with it.
+pub(super) fn late(page: &Page, stylesheets: &[Bytes], sent: &str) -> Option<String> {
+    let css = rules(page, stylesheets);
+    (css != sent).then(|| style_element(&css::with_layers_after(sent, css)))
+}
+
 /// The rules of `stylesheets`, and then of the page itself, that the page can use. After a style with
 /// only some of the stylesheets, one with these gives what it would alone, because it repeats every
 /// rule in its right order.
@@ -127,4 +138,33 @@ pub(super) fn rules(page: &Page, stylesheets: &[Bytes]) -> String {
         css::add_keyframes(sheet, &mut css);
     }
     css::drop_unused_variables(css, &String::from_utf8_lossy(&page.html))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The style that follows a text with `sent` once `late` is here, which stands before `sent`.
+    fn style_after(sent: &str, late: &str) -> Option<String> {
+        let url = Url::parse("https://a.b/").unwrap();
+        let html = b"<body><p class=here>text";
+        let page = crate::express::html::simplify(html, "text/html", &url, false).unwrap();
+        let [sent, late] = [sent, late].map(|css| Bytes::copy_from_slice(css.as_bytes()));
+        let first = rules(&page, std::slice::from_ref(&sent));
+        super::late(&page, &[late, sent], &first)
+    }
+
+    #[test]
+    fn a_page_changes_only_for_rules_that_it_can_use() {
+        assert_eq!(style_after("p{a:b}", ".gone{a:b}"), None);
+        assert_eq!(style_after("p{a:b}", ""), None);
+        let style = style_after("p{a:b}", ".here{c:d}").unwrap();
+        assert!(style.starts_with("<style>.here{c:d}p{a:b}"), "{style}");
+    }
+
+    #[test]
+    fn a_far_site_gets_more_time() {
+        let given = |ms| grace(Duration::from_millis(ms)).as_millis();
+        assert_eq!([20, 500, 800, 60_000].map(given), [1500, 1500, 2400, 3000]);
+    }
 }

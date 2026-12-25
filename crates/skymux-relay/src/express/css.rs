@@ -125,6 +125,39 @@ pub(super) fn add_keyframes(css: &str, out: &mut String) {
     }
 }
 
+/// The names of the cascade layers in `css`, as they are first written.
+fn layers(css: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for part in css.split("@layer").skip(1) {
+        let name = part.split('{').next().unwrap_or("").trim();
+        if !found.contains(&name) {
+            found.push(name);
+        }
+    }
+    found
+}
+
+/// `css`, which repeats the rules of `sent` among others, for a style that comes after `sent`. A
+/// browser ranks layers by where it first met their names, and one without a name is always new. If
+/// that would put them in another order than `css` has, they get new names.
+pub(super) fn with_layers_after(sent: &str, css: String) -> String {
+    let names = layers(&css);
+    if names.starts_with(&layers(sent)) && !names.contains(&"") {
+        return css;
+    }
+    let mut parts = css.split("@layer");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        let (name, rest) = part.split_once('{').unwrap_or((part, ""));
+        let names = name.split('.').map(str::trim);
+        let names: Vec<_> = names.filter(|n| !n.is_empty()).collect();
+        let names = names.iter().map(|name| format!("late-{name}"));
+        let names = names.collect::<Vec<_>>().join(".");
+        out += &format!("@layer {names}{{{rest}");
+    }
+    out
+}
+
 /// The names of the variables that `text` asks for with `var()`.
 pub(super) fn variables(text: &str) -> HashSet<&str> {
     let uses = text.match_indices("var(").map(|(at, _)| {
@@ -325,6 +358,20 @@ mod tests {
         );
         add_keyframes("@keyframes", &mut out);
         add_keyframes("@keyframes in{{", &mut out);
+    }
+
+    #[test]
+    fn layers_rank_as_if_no_stylesheet_was_late() {
+        let late = |sent: &str, css: &str| with_layers_after(sent, css.to_string());
+        let css = "@layer base{p{a:b}@layer x.y{p{c:d}}}@layer top{p{e:f}}@layer{p{g:h}}i{j:k}";
+        let named = "@layer base{p{a:b}}@layer top{p{e:f}}i{j:k}";
+        assert_eq!(late("p{a:b}", named), named);
+        assert_eq!(late("@layer base{p{a:b}}", named), named);
+        assert_eq!(
+            late("@layer top{p{e:f}}", css),
+            "@layer late-base{p{a:b}@layer late-x.late-y{p{c:d}}}@layer late-top{p{e:f}}@layer {p{g:h}}i{j:k}"
+        );
+        late("@layer top{", "@layer@layer{@layer .{");
     }
 
     #[test]
