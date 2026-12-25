@@ -29,9 +29,7 @@
  "systems": [
   "plain",
   "skymux",
-  "skymux/pb",
-  "skymux/pbs",
-  "skymux/pbsh"
+  "skymux/c"
  ],
  "workers": 2,
  "budget": 2400,
@@ -65,18 +63,9 @@
   "far": 25
  },
  "env": {
-  "pb": {
-   "SKV": "pb"
-  },
-  "pbs": {
-   "SKV": "pbs"
-  },
-  "pbsh": {
-   "SKV": "pbsh"
+  "c": {
+   "SKV": "c"
   }
  },
- "carriers": {
-  "pbs": 9,
-  "pbsh": 9
- }
+ "carriers": {}
 }

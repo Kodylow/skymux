@@ -136,6 +136,11 @@ pub(crate) async fn run_target_stream(
                 Received::Data(bytes) => {
                     if !is_shared && asks_for_more(&bytes) {
                         skymux_proto::trace::note(format_args!("Q {} {}", stream.id, bytes.len()));
+                        skymux_proto::trace::note(format_args!(
+                            "F {} {}",
+                            stream.id,
+                            crate::read_ahead::lab_state(t_wr.as_ref())
+                        ));
                         stream.send.renew();
                     }
                     if t_wr.write_all(&bytes).await.is_err() {

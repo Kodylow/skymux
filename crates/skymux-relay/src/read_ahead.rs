@@ -50,7 +50,14 @@ impl ReadAhead {
             round_start: Instant::now(),
             round_bytes: 0,
         };
-        this.resize(target, first_size(round_trip.unwrap_or_default()));
+        this.resize(
+            target,
+            if skymux_proto::trace::on('c') {
+                LEAST
+            } else {
+                first_size(round_trip.unwrap_or_default())
+            },
+        );
         this
     }
 
@@ -73,6 +80,9 @@ impl ReadAhead {
         let per_round_trip =
             self.round_bytes as f64 * round_trip.as_secs_f64() / elapsed.as_secs_f64();
         self.round_bytes = 0;
+        if skymux_proto::trace::on('c') {
+            return;
+        }
         self.resize(target, size_for(per_round_trip, self.size));
     }
 
@@ -90,6 +100,17 @@ impl ReadAhead {
             self.round_trip = None;
         }
     }
+}
+
+/// LAB: receive buffer, bytes waiting in it, round trip.
+pub(crate) fn lab_state(target: &TcpStream) -> String {
+    use std::os::fd::AsRawFd;
+    let mut waiting: libc::c_int = 0;
+    unsafe { libc::ioctl(target.as_raw_fd(), libc::FIONREAD, &mut waiting) };
+    let size = socket2::SockRef::from(target)
+        .recv_buffer_size()
+        .unwrap_or(0);
+    format!("{size} {waiting} {:?}", min_round_trip(target))
 }
 
 fn first_size(round_trip: Duration) -> usize {
