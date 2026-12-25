@@ -284,6 +284,8 @@ downloads are not faster there.
   your browser. Before, that could take ten minutes.
 - On Android, SkyMux comes back by itself when Android ends the app to free memory.
 - On Android, an update of the app no longer turns SkyMux off.
+- After an Android phone moves between Wi-Fi and mobile data, lookups that chat, mail and phone apps
+  use to find their servers are asked of the new network and no longer of the old one.
 - On Android, apps' connections are no longer cut after a quiet minute, so messages arrive, chat
   apps stop reconnecting, and a paused download can continue.
 - If the relay loses its database connection, it recovers within seconds instead of about 16
