@@ -292,6 +292,58 @@ mod tests {
         (Opened::new(app, first.to_vec()), theirs, ours, site)
     }
 
+    /// Whether a direct connection wins that takes `look_up` and `dial` milliseconds, if the relay takes
+    /// `relay`, or never reaches the site.
+    async fn goes_directly(look_up: u64, dial: u64, relay: Option<u64>) -> bool {
+        let after = |ms| tokio::time::sleep(Duration::from_millis(ms));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let site = TcpStream::connect(listener.local_addr().unwrap()).await;
+        let (tell, relay_took) = oneshot::channel();
+        let start = Instant::now();
+        let direct = dial_sooner(
+            async {
+                after(look_up).await;
+                Ok(())
+            },
+            async {
+                after(dial).await;
+                Ok(site?)
+            },
+            relay_took,
+        );
+        let say = async {
+            match relay {
+                Some(ms) => {
+                    after(ms).await;
+                    let _ = tell.send(start.elapsed());
+                }
+                None => drop(tell),
+            }
+        };
+        tokio::join!(direct, say).0.is_some()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_direct_way_has_to_be_clearly_quicker_than_the_relay() {
+        assert!(goes_directly(0, 20, Some(45)).await);
+        assert!(!goes_directly(0, 45, Some(45)).await);
+        assert!(!goes_directly(0, 60, Some(45)).await);
+        assert!(
+            !goes_directly(0, 40, Some(45)).await,
+            "the relay is hardly slower"
+        );
+        // The same with a full link, where both ways wait in one queue.
+        assert!(goes_directly(0, 320, Some(420)).await);
+        // Looking the address up is no part of it.
+        assert!(goes_directly(40, 20, Some(45)).await);
+        assert!(
+            !goes_directly(500, 20, Some(45)).await,
+            "a name server that is far too slow"
+        );
+        assert!(goes_directly(0, 900, None).await);
+        assert!(!goes_directly(0, 5000, None).await);
+    }
+
     #[tokio::test]
     async fn an_answer_is_left_for_the_app() {
         let (mut app, _theirs, mut ours, mut site) = asked(HELLO).await;
