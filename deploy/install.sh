@@ -84,7 +84,11 @@ turn_on_bbr() {
 add_command() {
     PAIR="sudo docker exec $NAME pair"
     [ -w "${COMMAND%/*}" ] || return 0
-    if command -v skymux >/dev/null 2>&1 && ! grep -qs "docker exec $NAME" "$COMMAND"; then return 0; fi
+    if [ -e "$COMMAND" ] || [ -L "$COMMAND" ]; then
+        grep -qs "docker exec $NAME" "$COMMAND" || return 0
+    elif command -v skymux >/dev/null 2>&1; then
+        return 0
+    fi
     cat >"$COMMAND" <<EOF
 #!/bin/sh
 # Runs a command in the SkyMux relay on this server, such as: skymux pair
@@ -94,7 +98,7 @@ case \${1:-} in
     echo "More: https://github.com/Kodylow/skymux/blob/main/deploy/README.md"
     exit ;;
 esac
-[ -w /var/run/docker.sock ] || exec sudo "\$0" "\$@"
+[ "\$(id -u)" = 0 ] || [ -w /var/run/docker.sock ] || exec sudo "\$0" "\$@"
 if [ "\$(docker container inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = false ]; then
     echo "The relay is stopped. Start it: sudo docker start $NAME" >&2
     exit 1
