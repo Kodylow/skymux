@@ -80,6 +80,7 @@
         <activity android:name=".screens.ReportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".screens.SettingsActivity" android:exported="false" />
         <activity android:name=".screens.SpeedCheckActivity" android:exported="false" />
+        <activity android:name=".screens.TripActivity" android:exported="false" />
 
         <!-- Invisible: turns SkyMux on from the tile or a notification, or opens the app if VPN access is missing. -->
         <activity
@@ -113,7 +114,7 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
-        <!-- Hands a file with saved pages to the app that the person picks, and nothing else. -->
+        <!-- Hands saved pages or the picture of a trip to the app that the person picks, and nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.sent"

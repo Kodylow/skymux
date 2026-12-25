@@ -5,6 +5,17 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Added
+
+- **See how your flight went.** After landing, the Android app shows a recap: about how much less you
+  waited, how many pages and screens opened, how much data arrived and which rough patches SkyMux got
+  through. You can share it as a picture, which never names a site and shows the flight only if you
+  turn that on. The recap stays on your phone. To estimate the time saved, SkyMux asks a well-known
+  site for an answer with and without itself every 10 minutes while Boost and the screen are on. When
+  there is no honest number, it says so instead.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and

@@ -23,6 +23,7 @@ use crate::calls::CallLink;
 use crate::carrier::Carrier;
 use crate::config::{ExtraNetwork, PoolConfig};
 use crate::metrics::{AbProbeRun, DiagnosticEvent};
+use crate::pages::PageCount;
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
@@ -53,6 +54,7 @@ pub struct CarrierPool {
     pub(super) carriers: Arc<RwLock<HashMap<usize, Arc<Carrier>>>>,
     pub(super) rr: AtomicU64,
     pub(super) total_streams_opened: AtomicU64,
+    pub(super) pages: PageCount,
     pub(super) blackhole_evictions: Arc<AtomicU64>,
     pub(super) hedged_failovers: Arc<AtomicU64>,
     pub(super) edge_requests: AtomicU64,

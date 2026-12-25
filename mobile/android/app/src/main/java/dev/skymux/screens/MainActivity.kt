@@ -36,11 +36,12 @@ import dev.skymux.state.HomeInputs
 import dev.skymux.state.HomeState
 import dev.skymux.state.HomeStateTracker
 import dev.skymux.state.Internet
-import dev.skymux.state.LastTrip
 import dev.skymux.state.PageCheck
 import dev.skymux.state.Pages
 import dev.skymux.state.SavedPages
 import dev.skymux.state.SetupLink
+import dev.skymux.state.TripStore
+import dev.skymux.state.TripWords
 import dev.skymux.state.isSkyMuxServer
 import dev.skymux.state.savedServerName
 
@@ -93,6 +94,7 @@ class MainActivity : Page() {
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.express_row) { open(SavedPagesActivity::class.java) }
         onTap(R.id.browse_row) { open(BrowserActivity::class.java) }
+        onTap(R.id.last_trip) { open(TripActivity::class.java) }
         onTap(R.id.details_row) { open(DetailsActivity::class.java) }
         onTap(R.id.crash_report) { open(ReportActivity::class.java) }
         onTap(R.id.crash_dismiss) {
@@ -243,7 +245,7 @@ class MainActivity : Page() {
         findViewById<TextView>(R.id.state_title).setTextOrHide(getString(state.title))
         findViewById<TextView>(R.id.state_text).setTextOrHide(getString(state.text))
         findViewById<TextView>(R.id.last_trip).setTextOrHide(
-            if (state == HomeState.OFF) LastTrip(this).summary() else null,
+            if (state == HomeState.OFF) TripStore(this).last()?.let { TripWords(this, it).line } else null,
         )
         findViewById<ImageView>(R.id.state_icon).apply {
             show(state.icon != 0)
