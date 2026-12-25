@@ -51,7 +51,7 @@ class BrowserLiveTest {
     @Before
     fun startEngine() {
         waitForNetwork()
-        app.getSharedPreferences("skymux_read_ahead", Context.MODE_PRIVATE).edit().clear().commit()
+        forgetTotals()
         val config = JSONObject()
             .put("mode", "direct")
             .put("socks_listen", "127.0.0.1:1080")
@@ -60,6 +60,10 @@ class BrowserLiveTest {
         link = SlowLink(8080, ENGINE_PORT)
         // The browser only looks at the state, so the test needs no VPN permission.
         VpnState.current = VpnState.State.CONNECTED
+    }
+
+    private fun forgetTotals() {
+        app.getSharedPreferences("skymux_read_ahead", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     /** An emulator says that it has started some seconds before it is online. */
@@ -97,11 +101,15 @@ class BrowserLiveTest {
         // Again in a new browser with words first as well. Android often destroys the browser that was
         // closed only after the new one has loaded a page early, and the delay can change by then too.
         val earlier = activity
-        stopSkyMux()
-        // While SkyMux is off, a page asks for something and gets it without SkyMux.
-        js("fetch('/?while-off', { cache: 'no-store' }).then(() => { window.gotIt = true; })")
-        waitFor("a reply without SkyMux", 30) { js("window.gotIt === true") == "true" }
+        // SkyMux starts anew, and in between the page gets something without it.
+        SkyMuxBridge.stop()
+        link.close()
+        fetchFromPage()
         startEngine()
+        SystemClock.sleep(3 * ReadAhead.TICK_MS) // The browser looks at SkyMux now and then.
+        val before = received()
+        fetchFromPage()
+        waitFor("the page to go through SkyMux again", 10) { received() > before }
         BrowserActivity.slowMs = 0.0
         readAheadOnce {
             close(earlier)
@@ -109,11 +117,20 @@ class BrowserLiveTest {
         }
     }
 
+    private fun fetchFromPage() {
+        js("window.gotIt = false; void fetch('/?' + Math.random(), { cache: 'no-store' }).then(() => { window.gotIt = true; })")
+        waitFor("a reply", 30) { js("window.gotIt") == "true" }
+    }
+
+    private fun received() = EngineStatus.parse(SkyMuxBridge.statusJson())?.receivedBytes ?: 0
+
     private fun readAheadOnce(whileItWaits: () -> Unit = {}) {
         Log.i(TAG, "WebView ${WebViewCompat.getCurrentWebViewPackage(app)?.versionName}")
         assertTrue("this WebView can't read ahead", WebViewFeature.isFeatureSupported(WebViewFeature.PRERENDER_WITH_URL))
         startBrowser()
         val prefs = ReadAheadPrefs(app)
+        SystemClock.sleep(ReadAhead.TICK_MS)
+        forgetTotals() // An earlier browser counts until this one covers it.
 
         open(SITE)
         waitFor("the page to load", 60) { js("document.readyState") == "\"complete\"" && js("location.host") == "\"$SITE\"" }
