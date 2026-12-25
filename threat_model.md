@@ -541,7 +541,8 @@ carrier as while connected.
 
 - The read-ahead extension loads links before a person clicks them. It skips addresses and labels
   that suggest an action, but a site that changes something on a plain, innocent-looking link would
-  be triggered. On slow connections it asks for up to 36 pages from each page read. It leaves that out
+  be triggered. On slow connections it asks for up to 36 pages from each page read, and on
+  quick ones for up to 20 that the pointer rested on for 65 ms. It leaves both out
   where someone seems to be signed in, since opening a page may mark something as read there, and for
   addresses of messages and the like. It can't tell on sites that hide signing out in a menu. Nothing is
   loaded early from IP addresses and local names, where a plain request often does something.

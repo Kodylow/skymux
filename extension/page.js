@@ -2,7 +2,7 @@
 // background.js says the connection is free. The browser does the loading, so the pages stay
 // encrypted and never pass through this extension.
 (() => {
-  const { safeLink, likelyNext, onScreen, isSignedIn, isPrivate } = globalThis.SkyMuxLinks;
+  const { safeLink, likelyNext, onScreen, isSignedIn, isMessage, isPrivate } = globalThis.SkyMuxLinks;
   const MAX_PAGES = 2;
   const MAX_HOVERS = 6;
   const HOVER_MS = 120; // The browser starts at 200 ms, if it has the rule by then.
@@ -109,7 +109,7 @@
   /** Asks the site for the page itself, without its styles, scripts and pictures. */
   function peek(link) {
     const url = ready && quick && peeks < MAX_PEEKS && wanted(link);
-    if (!url || words.has(url) || isSignedIn(document)) return;
+    if (!url || words.has(url) || isMessage(url) || isSignedIn(document)) return;
     const [{ requestStart, responseStart }] = performance.getEntriesByType("navigation");
     if (responseStart - requestStart > PEEK_ANSWER_MS) return;
     peeks += 1;
