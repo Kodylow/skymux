@@ -1,13 +1,13 @@
 //! The relay's WebSocket port: tunnels, pairing, health checks, and whatever its [`App`] adds.
 
 use crate::app::{Admission, App, Guest};
-use crate::auth::IpAuthRateLimiter;
+use crate::auth::{Handshakes, IpAuthRateLimiter};
 use crate::carrier::{accept_carrier, handle_carrier, listen, report_congestion_control};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::edge::OriginFetcher;
-use crate::http::{HttpRequest, HttpResponse};
+use crate::http::{HttpRequest, HttpResponse, LargeRequests};
 use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
@@ -17,8 +17,11 @@ use crate::trusted_proxy::forwarded_for;
 use crate::visitors::Visitors;
 use crate::ws_io::WsIo;
 use anyhow::{bail, Result};
+use futures_util::future::BoxFuture;
 use serde::Serialize;
-use skymux_net::{constant_time_eq, tune_tcp_stream, CrowdStream, Head, HostCongestionControl};
+use skymux_net::{
+    constant_time_eq, tune_tcp_stream, CrowdStream, CrowdWatch, Head, HostCongestionControl,
+};
 use skymux_proto::api::{
     parse_tunnel_authorization, ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH,
     EARLY_HEADER, FROM_SISTER_HEADER, HEALTH_PATH, ISSUE_CODE_PATH, PORTS_HEADER, RELAY_SERVICE,
@@ -32,6 +35,7 @@ use tokio::sync::Semaphore;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::WebSocketStream;
 use tracing::{debug, info, warn};
 
 const MAX_HEAD_BYTES: usize = 32 * 1024;
@@ -98,6 +102,16 @@ struct WsRelay {
     ports_header: Option<HeaderValue>,
     /// Lets people read on the website, if the operator turned that on.
     visitors: Option<Visitors>,
+    large_requests: LargeRequests,
+}
+
+/// A device's connection that was let in.
+struct Tunnel {
+    io: WsIo<WebSocketStream<CrowdStream>>,
+    crowd: CrowdWatch,
+    owner: Option<Owner>,
+    /// See [`Guest::ended`].
+    ended: Option<BoxFuture<'static, ()>>,
 }
 
 /// Run a relay for WebSocket tunnels, behind a front end that adds HTTPS, such as Caddy, Replit or
@@ -120,7 +134,7 @@ pub async fn run_ws_relay(
         config.dns_cache_ttl_secs
     };
     let max_connections = config.connection_limit();
-    let conn_sem = Arc::new(Semaphore::new(max_connections));
+    let handshakes = Arc::new(Handshakes::new(Arc::new(Semaphore::new(max_connections))));
     info!(
         listen = %config.listen_addr,
         zero_knowledge = config.zero_knowledge,
@@ -149,6 +163,7 @@ pub async fn run_ws_relay(
     let relay = Arc::new(WsRelay {
         app,
         visitors,
+        large_requests: LargeRequests::default(),
         device_tokens: DeviceTokens::from_env(&auth_token),
         auth_token,
         auth_limiter: IpAuthRateLimiter::from_config(&config),
@@ -170,7 +185,7 @@ pub async fn run_ws_relay(
 
     loop {
         let (tcp, peer) = accept_carrier(&listeners).await;
-        let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
+        let Some(mut handshake) = handshakes.begin(peer.ip()) else {
             if !relay.config.zero_knowledge {
                 warn!(
                     %peer,
@@ -182,18 +197,24 @@ pub async fn run_ws_relay(
         };
         let relay = relay.clone();
         tokio::spawn(async move {
-            let _conn_permit = conn_permit;
-            relay.serve(tcp, peer).await;
+            // Whoever only looks at the website never gets further, and makes room for devices.
+            let tunnel = tokio::select! {
+                tunnel = relay.serve(tcp, peer) => tunnel,
+                () = handshake.evicted() => return,
+            };
+            let Some((tunnel, _conn_permit)) = tunnel.zip(handshake.finish()) else {
+                return;
+            };
+            relay.carry(tunnel, peer).await;
         });
     }
 }
 
 impl WsRelay {
-    async fn serve(&self, mut tcp: TcpStream, peer: SocketAddr) {
+    /// Answers a request, or returns the tunnel that it opened.
+    async fn serve(&self, mut tcp: TcpStream, peer: SocketAddr) -> Option<Tunnel> {
         let _ = tune_tcp_stream(&tcp);
-        let Some(head) = peek_http_head(&tcp, Duration::from_secs(5)).await else {
-            return;
-        };
+        let head = peek_http_head(&tcp, Duration::from_secs(5)).await?;
         let forwarded = forwarded_for(&head);
         if !forwarded.is_empty() && !self.config.trusted_proxies.trusts(peer.ip()) {
             warn_untrusted_proxy();
@@ -209,17 +230,17 @@ impl WsRelay {
         // Tunnels stay open for hours, so don't keep the request around.
         drop(head);
         if let Some((token, early)) = tunnel_token {
-            self.serve_tunnel(tcp, peer, peer_ip, token, early).await;
-            return;
+            return self.open_tunnel(tcp, peer, peer_ip, token, early).await;
         }
-        let request = HttpRequest::read(&mut tcp, peer_ip).await;
+        let request = HttpRequest::read(&mut tcp, peer_ip, &self.large_requests).await;
+        let (request, place) = request.unzip();
         if let (Some(request), Some(visitors)) = (&request, &self.visitors) {
             if Visitors::is_for_us(&request.path) {
                 if let Err(e) = visitors.serve(&mut tcp, request).await {
                     // Without the address, which is the visitor's business.
                     debug!(error = %e, "a visitor's page broke off");
                 }
-                return;
+                return None;
             }
         }
         let (is_head, answer) = match request {
@@ -232,7 +253,9 @@ impl WsRelay {
                 HttpResponse::error("400 Bad Request", "Malformed HTTP request"),
             ),
         };
+        drop(place);
         answer.write(&mut tcp, is_head).await;
+        None
     }
 
     /// A relay with the sister key connected from `peer_ip`, and says where it can be reached.
@@ -269,15 +292,15 @@ impl WsRelay {
                 .is_some_and(|token| self.device_tokens.device_id(token).is_some())
     }
 
-    /// Serves the tunnel that `token` asks for. `early` holds its first bytes, if they came along.
-    async fn serve_tunnel(
+    /// Opens the tunnel that `token` asks for. `early` holds its first bytes, if they came along.
+    async fn open_tunnel(
         &self,
         tcp: TcpStream,
         peer: SocketAddr,
         peer_ip: IpAddr,
         token: String,
         early: Vec<u8>,
-    ) {
+    ) -> Option<Tunnel> {
         let (tcp, crowd) = CrowdStream::new(tcp);
         let is_ours = self.is_ours(&format!("Bearer {token}"));
         let from_sister = self.is_sister(&token);
@@ -340,13 +363,13 @@ impl WsRelay {
                 if !quiet {
                     warn!(%peer, error = %e, "ws carrier rejected");
                 }
-                return;
+                return None;
             }
             Err(_) => {
                 if !quiet {
                     warn!(%peer, "ws handshake timed out");
                 }
-                return;
+                return None;
             }
         };
         let device = if from_sister {
@@ -355,16 +378,25 @@ impl WsRelay {
             device
         };
         let (guest_id, ended) = guest.map(|Guest { id, ended }| (id, ended)).unzip();
+        Some(Tunnel {
+            io: WsIo::new(ws, early, self.config.max_pings_per_sec),
+            crowd,
+            owner: guest_id.map(Owner::Pass).or(device),
+            ended,
+        })
+    }
+
+    async fn carry(&self, tunnel: Tunnel, peer: SocketAddr) {
         let carrier = handle_carrier(
-            WsIo::new(ws, early, self.config.max_pings_per_sec),
-            Some(crowd),
+            tunnel.io,
+            Some(tunnel.crowd),
             self.edge_tls.clone(),
             self.config.clone(),
             self.dns_cache.clone(),
             self.sessions.clone(),
-            guest_id.map(Owner::Pass).or(device),
+            tunnel.owner,
         );
-        let result = match ended {
+        let result = match tunnel.ended {
             Some(ended) => tokio::select! {
                 result = carrier => result,
                 () = ended => Ok(()),
@@ -372,7 +404,7 @@ impl WsRelay {
             None => carrier.await,
         };
         if let Err(e) = result {
-            if !quiet {
+            if !self.config.zero_knowledge {
                 debug!(%peer, error = %e, "ws carrier ended");
             }
         }

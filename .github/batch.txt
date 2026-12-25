@@ -1,4 +1,4 @@
 A pull request that joins several others changes the last line. That starts every check at once: the
 release rehearsal, the Android browser test and the tests of every app that the changes reach.
 
-Batch 9: 240, 241
+Batch 11: 242, 249, 264
