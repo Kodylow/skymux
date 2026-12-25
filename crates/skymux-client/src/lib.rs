@@ -43,7 +43,7 @@ pub use lan_share::detect_lan_ipv4_candidates;
 pub use learning::{forget_checkups, share_checkup, LearningConfig, Pace};
 pub use mode::{Diagnostics, Mode, Proxies, Status};
 pub use pack_list::{pack_status, remove_page, LaterPage, PackChange, PackChoices, PackStatus};
-pub use packages::{Prepared, RUN_HEADER};
+pub use packages::{Installed, PipRequest, Prepared, RUN_HEADER};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};
 pub use probe::{
     build_pinned_edge_url, compare_with_direct, parse_probe_url, probe_http_via_edge_pinned,

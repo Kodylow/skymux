@@ -2,20 +2,18 @@
 //! running SkyMux get the descriptions of just those versions. If anything is unusual, npm runs as it
 //! always does.
 
+use super::ask;
 use super::settings::Settings;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use skymux_client::{Prepared, RUN_HEADER};
-use skymux_net::Head;
+use skymux_client::Prepared;
 use skymux_proto::packages::{Need, PackagesRequest};
 use std::collections::BTreeSet;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 
 const REGISTRY: &str = "https://registry.npmjs.org/";
 /// All of npm's words for installing.
@@ -55,7 +53,6 @@ const HARMLESS: [&str; 26] = [
 /// npm asks for this many packages at once. Its own limit of 15 makes many short waits long ones.
 const AT_ONCE: &str = "48";
 const PREPARE_WITHIN: Duration = Duration::from_secs(120);
-const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 
 /// Settings for npm. Empty if there is nothing to gain.
 pub(super) async fn prepare(npm: &OsStr, args: &[OsString], proxy: &str) -> Settings {
@@ -103,8 +100,10 @@ async fn look_up(npm: &OsStr, args: &[&str], proxy: &str) -> Result<Option<Prepa
     if request.wanted.is_empty() {
         return Ok(None);
     }
-    let asked = tokio::time::timeout(PREPARE_WITHIN, ask(proxy, &request));
-    let prepared = asked.await.map_err(|_| anyhow!("it took too long"))??;
+    let body = serde_json::to_vec(&request)?;
+    let asked = tokio::time::timeout(PREPARE_WITHIN, ask::ask(proxy, "/npm/prepare", &body));
+    let answer = asked.await.map_err(|_| anyhow!("it took too long"))??;
+    let prepared: Prepared = serde_json::from_slice(&answer)?;
     if let Some(first) = prepared.missing.first() {
         bail!("npm doesn't show {first} to everyone");
     }
@@ -297,31 +296,6 @@ fn what_is_needed(
         if_needed: if_needed.into_iter().collect(),
         node: config.node.clone(),
     })
-}
-
-async fn ask(proxy: &str, request: &PackagesRequest) -> Result<Prepared> {
-    let body = serde_json::to_vec(request)?;
-    let head = format!(
-        "POST /npm/prepare HTTP/1.1\r\nHost: {proxy}\r\n{RUN_HEADER}: 1\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    );
-    let mut stream = TcpStream::connect(proxy).await?;
-    stream.write_all(head.as_bytes()).await?;
-    stream.write_all(&body).await?;
-    let mut answer = Vec::new();
-    stream
-        .take(MAX_ANSWER_BYTES)
-        .read_to_end(&mut answer)
-        .await?;
-    let head = Head::parse(&answer).context("SkyMux didn't answer")?;
-    let body = &answer[head.body_start()..];
-    match head.status() {
-        Some(200) => Ok(serde_json::from_slice(body)?),
-        Some(502) => bail!("{}", String::from_utf8_lossy(body)),
-        Some(403 | 400) => bail!("SkyMux has no server now, and this needs one"),
-        Some(407) => bail!("it shares SkyMux with other devices, which needs a login"),
-        _ => bail!("another program answers at {proxy}"),
-    }
 }
 
 #[cfg(test)]

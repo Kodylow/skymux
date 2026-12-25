@@ -6,7 +6,9 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
-const LIST: &str = r#"{"files": [{"url": "https://files.pythonhosted.org/packages/ab/six.whl"}]}"#;
+const WHEEL: &str = "/packages/ab/six-1-py3-none-any.whl";
+const LIST: &str = r#"{"files": [{"filename": "six-1-py3-none-any.whl", "size": 9, "core-metadata": true,
+    "url": "https://files.pythonhosted.org/packages/ab/six-1-py3-none-any.whl"}]}"#;
 
 /// What the registries on the ground have.
 fn on_the_ground(path: &str) -> Option<(&'static str, String)> {
@@ -15,7 +17,8 @@ fn on_the_ground(path: &str) -> Option<(&'static str, String)> {
         "/left/1.1.0" => ("x", r#"{"name": "left", "version": "1.1.0"}"#.into()),
         "/left/-/left-2.0.0.tgz" => ("x", "the package".into()),
         "/simple/six/" => ("ETag: \"1\"", LIST.into()),
-        "/packages/ab/six.whl" => ("Cache-Control: immutable", "the wheel".into()),
+        WHEEL => ("Cache-Control: immutable", "the wheel".into()),
+        "/packages/ab/six-1-py3-none-any.whl.metadata" => ("x", "Name: six\n".into()),
         _ => return None,
     })
 }
@@ -186,47 +189,46 @@ async fn a_version_that_the_registry_does_not_have_ends_the_lookup() {
 #[tokio::test]
 async fn pip_finds_here_what_was_loaded_ahead() {
     let ground = Ground::start("pip", found(&[])).await;
-    let (pip, helper) = ("User-Agent: pip/24.0 {}", "x-skymux-run: 1");
+    let pip = "User-Agent: pip/24.0 {}";
     let site = ground
         .ask("GET /pypi/1/simple/six/", "User-Agent: Mozilla/5.0", "")
         .await;
     assert!(site.starts_with("HTTP/1.1 403"), "{site}");
     assert!(ground.asked().is_empty());
 
-    // The helper and pip share one answer. The next install asks whether it is still right.
-    for (install, who) in [("1", helper), ("1", pip), ("2", pip)] {
-        let list = ground
-            .ask(&format!("GET /pypi/{install}/simple/six/"), who, "")
-            .await;
-        let ours = format!("http://{}/pypi/files/packages/ab/six.whl", ground.address);
-        assert!(list.contains(&ours), "{list}");
-    }
-    assert_eq!(ground.asked(), ["/simple/six/", "/simple/six/ again"]);
-
-    let ahead = r#"{"files": [{"path": "packages/ab/six.whl", "size": 9}]}"#;
-    ground.ask("POST /pypi/ahead", helper, ahead).await;
-    let loaded = async {
-        while ground.asked.lock().unwrap().is_empty() {
+    let request = r#"{"needs": ["Six>=1"], "limits": [], "environment": {}, "installed": [],
+        "tags": ["py3-none-any"], "is_upgrade": false, "allows_pre_releases": false,
+        "without_dependencies": false, "cache": null}"#;
+    let prepare = |headers| ground.ask("POST /pypi/prepare", headers, request);
+    assert!(prepare(pip).await.starts_with("HTTP/1.1 4") || ground.asked().is_empty());
+    let answer = prepare("x-skymux-run: 1").await;
+    let (_, install) = answer.split_once("\r\n\r\n").unwrap();
+    let everything = async {
+        while ground.asked.lock().unwrap().len() < 3 {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(10), loaded)
+    tokio::time::timeout(Duration::from_secs(10), everything)
         .await
-        .expect("nothing was loaded ahead");
+        .expect("not loaded ahead");
+    let mut asked = ground.asked();
+    asked.sort();
+    assert_eq!(asked, [WHEEL, &format!("{WHEEL}.metadata"), "/simple/six/"]);
+
+    // The next install only asks whether the list is still right.
+    for install in [install, "2"] {
+        let list = ground
+            .ask(&format!("GET /pypi/{install}/simple/six/"), pip, "")
+            .await;
+        let ours = format!("http://{}/pypi/files{WHEEL}", ground.address);
+        assert!(list.contains(&ours), "{list}");
+    }
     let wheel = ground
-        .ask("GET /pypi/files/packages/ab/six.whl", pip, "")
+        .ask(&format!("GET /pypi/files{WHEEL}"), pip, "")
         .await;
     assert!(
         wheel.contains("Cache-Control: immutable") && wheel.ends_with("the wheel"),
         "{wheel}"
     );
-    assert_eq!(ground.asked(), ["/packages/ab/six.whl"]);
-
-    let kept = r#"{"kept": ["packages/ab/six.whl"]}"#;
-    ground.ask("POST /pypi/ahead", helper, kept).await;
-    let wheel = ground
-        .ask("GET /pypi/files/packages/ab/six.whl", pip, "")
-        .await;
-    assert!(wheel.contains("Location: https://files.pythonhosted.org/packages/ab/six.whl\r\n"));
-    assert!(ground.asked().is_empty());
+    assert_eq!(ground.asked(), ["/simple/six/ again"]);
 }

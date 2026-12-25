@@ -1,22 +1,24 @@
 //! The Python package index on this device. pip asks for one thing after another and waits for each.
-//! A helper next to pip asks for the same things ahead and at the same time, and pip then finds them
-//! here. What pip gets is what the real index sent, apart from the addresses of the files.
+//! SkyMux works out what those will be, asks for many at the same time, and pip then finds them here. What pip gets is what the real index sent, apart from the addresses of the files.
 
+use super::ahead::{Ahead as Plan, Load, Machine, PipRequest, Release};
 use super::answers::{answer_with, header, pass_on, RUN_HEADER};
 use super::origin::{unpack, Dial, Origin};
 use anyhow::{ensure, Context, Result};
 use rustls::ClientConfig;
-use serde::Deserialize;
+use sha2::{Digest, Sha224};
 use skymux_net::Head;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::sync::{watch, OnceCell, OwnedSemaphorePermit, Semaphore};
+use tokio::task::JoinSet;
 
 pub(super) const PREFIX: &str = "/pypi/";
-const FILES_HOST: &str = "https://files.pythonhosted.org/";
+pub(super) const FILES_HOST: &str = "https://files.pythonhosted.org/";
 const LIST_TYPE: &str = "application/vnd.pypi.simple.v1+json";
 /// The longest lists have tens of thousands of files.
 const MAX_LIST_BYTES: usize = 64 * 1024 * 1024;
@@ -26,9 +28,12 @@ const UNPACKED_AT_ONCE: usize = 4;
 const MAX_KEPT_LISTS_BYTES: usize = 32 * 1024 * 1024;
 /// Larger files don't gain from being asked for ahead, and would fill the memory.
 const MAX_AHEAD_BYTES: usize = 8 * 1024 * 1024;
+/// A larger file than this waits until it is clear that no other release is needed.
+const SMALL_BYTES: usize = 1024 * 1024;
 /// How much is loaded ahead, or waits for pip, at once.
 const ROOM: usize = 64 * 1024 * 1024;
-const MAX_FILES_AHEAD: usize = 2000;
+/// pip may never ask for some of them.
+const MAX_KEPT_NAMES: usize = 10_000;
 /// pip may have ended without asking for a file.
 const KEEP: Duration = Duration::from_secs(15 * 60);
 
@@ -38,6 +43,16 @@ struct List {
     etag: Option<String>,
     is_packed: bool,
     body: Vec<u8>,
+}
+
+impl List {
+    fn unpack(&self) -> Result<Vec<u8>> {
+        unpack(
+            self.is_packed.then_some("gzip"),
+            self.body.clone(),
+            MAX_LIST_BYTES,
+        )
+    }
 }
 
 /// A list that one install uses, however often it asks.
@@ -78,6 +93,20 @@ enum Loaded {
     Done(Arc<File>),
 }
 
+impl Ahead {
+    async fn wait(&self) -> Option<Arc<File>> {
+        let mut loaded = self.file.subscribe();
+        let loaded = loaded
+            .wait_for(|loaded| !matches!(loaded, Loaded::NotYet))
+            .await
+            .ok()?;
+        match &*loaded {
+            Loaded::Done(file) => Some(file.clone()),
+            _ => None,
+        }
+    }
+}
+
 pub(super) struct Pypi {
     index: Origin,
     files: Origin,
@@ -87,21 +116,6 @@ pub(super) struct Pypi {
     kept: Mutex<HashSet<String>>,
     room: Arc<Semaphore>,
     unpacking: Semaphore,
-}
-
-/// What the helper asks for once it knows what pip will install.
-#[derive(Deserialize)]
-struct Wanted {
-    #[serde(default)]
-    files: Vec<WantedFile>,
-    #[serde(default)]
-    kept: Vec<String>,
-}
-
-#[derive(Deserialize)]
-struct WantedFile {
-    path: String,
-    size: usize,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -118,10 +132,9 @@ fn is_file(path: &str) -> bool {
     path.starts_with("packages/") && is_plain(path)
 }
 
-/// pip and the helper. A website can't call itself either without asking first, and nobody agrees.
-fn is_allowed(headers: &[String]) -> bool {
-    header(headers, RUN_HEADER).is_some()
-        || header(headers, "user-agent").is_some_and(|agent| agent.starts_with("pip/"))
+/// A website can't call itself pip without asking first, and nobody agrees.
+fn is_pip(headers: &[String]) -> bool {
+    header(headers, "user-agent").is_some_and(|agent| agent.starts_with("pip/"))
 }
 
 /// Points the addresses of all files here.
@@ -154,16 +167,12 @@ impl Pypi {
         body: &[u8],
     ) -> Result<()> {
         let (method, _) = head.request().context("malformed request")?;
-        if !is_allowed(headers) {
+        if (method, path) == ("POST", "prepare") && header(headers, RUN_HEADER).is_some() {
+            let install = self.look_ahead(serde_json::from_slice(body)?)?;
+            return answer_with(writer, "200 OK", install.as_bytes()).await;
+        }
+        if !is_pip(headers) {
             return answer_with(writer, "403 Forbidden", b"{}").await;
-        }
-        if (method, path) == ("POST", "ahead") {
-            let wanted = serde_json::from_slice(body)?;
-            self.load_ahead(wanted);
-            return answer_with(writer, "200 OK", b"{}").await;
-        }
-        if (method, path) == ("GET", "ready") {
-            return answer_with(writer, "200 OK", b"{}").await;
         }
         ensure!(method == "GET", "pip asked for something new");
         if let Some(path) = path.strip_prefix("files/").filter(|path| is_file(path)) {
@@ -190,8 +199,7 @@ impl Pypi {
         let host = header(headers, "host").unwrap_or_default().to_string();
         let _turn = self.unpacking.acquire().await?;
         let json = tokio::task::spawn_blocking(move || {
-            let encoding = list.is_packed.then_some("gzip");
-            let json = String::from_utf8(unpack(encoding, list.body.clone(), MAX_LIST_BYTES)?)?;
+            let json = String::from_utf8(list.unpack()?)?;
             anyhow::Ok(with_local_files(&json, &host))
         });
         let json = json.await??;
@@ -278,8 +286,7 @@ impl Pypi {
         headers: &[String],
         path: &str,
     ) -> Result<()> {
-        let is_helper = header(headers, RUN_HEADER).is_some();
-        if !is_helper && lock(&self.kept).remove(path) {
+        if lock(&self.kept).remove(path) {
             // pip looks into its own files first, and has this one.
             let head = format!(
                 "HTTP/1.1 302 Found\r\nLocation: {FILES_HOST}{path}\r\nContent-Length: 0\r\n\
@@ -287,22 +294,13 @@ impl Pypi {
             );
             return Ok(writer.write_all(head.as_bytes()).await?);
         }
-        let ahead = if is_helper {
-            Some(self.start(path, None))
-        } else if header(headers, "range").is_none() {
-            // A file that still waits for room would wait for this one.
-            let ahead = lock(&self.ahead).remove(path);
-            ahead.filter(|ahead| ahead.is_started.swap(true, Ordering::Relaxed))
-        } else {
-            None
-        };
+        // A file that still waits for room would wait for this one.
+        let ahead = lock(&self.ahead)
+            .remove(path)
+            .filter(|ahead| ahead.is_started.swap(true, Ordering::Relaxed))
+            .filter(|_| header(headers, "range").is_none());
         if let Some(ahead) = ahead {
-            let mut loaded = ahead.file.subscribe();
-            let loaded = loaded
-                .wait_for(|loaded| !matches!(loaded, Loaded::NotYet))
-                .await;
-            let loaded = loaded.map_or(Loaded::Failed, |loaded| loaded.clone());
-            if let Loaded::Done(file) = loaded {
+            if let Some(file) = ahead.wait().await {
                 let head = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\
                      Cache-Control: {}\r\nConnection: close\r\n\r\n",
@@ -384,19 +382,107 @@ impl Pypi {
         })
     }
 
-    fn load_ahead(self: &Arc<Self>, wanted: Wanted) {
-        let mut kept = lock(&self.kept);
-        if kept.len() > MAX_FILES_AHEAD {
-            kept.clear();
-        }
-        kept.extend(wanted.kept.into_iter().filter(|path| is_file(path)));
-        drop(kept);
-        for file in wanted.files.iter().take(MAX_FILES_AHEAD) {
-            if is_file(&file.path) && file.size <= MAX_AHEAD_BYTES {
-                self.start(&file.path, Some(file.size));
+    /// Starts to load what pip will ask for, and returns the name of this install.
+    fn look_ahead(self: &Arc<Self>, request: PipRequest) -> Result<String> {
+        let install = super::random_name()?;
+        let cache = request.cache.clone().map(PathBuf::from);
+        let plan = Plan::new(request);
+        let walk = self.clone().walk(install.clone(), plan, cache);
+        tokio::spawn(tokio::time::timeout(KEEP, walk));
+        Ok(install)
+    }
+
+    async fn walk(self: Arc<Self>, install: String, mut plan: Plan, cache: Option<PathBuf>) {
+        let mut loading = JoinSet::new();
+        let mut sent = HashSet::new();
+        loop {
+            for load in plan.take_loads() {
+                let (this, machine, install) =
+                    (self.clone(), plan.machine.clone(), install.clone());
+                loading.spawn(async move {
+                    let loaded = match &load {
+                        Load::List(name) => this.releases(&install, name, machine).await,
+                        Load::Needs(_, path) => this.metadata(path).await,
+                    };
+                    (load, loaded)
+                });
+            }
+            let next = loading.join_next().await;
+            match next {
+                Some(Ok((Load::List(name), Ok(Found::Releases(releases))))) => {
+                    plan.list_is_here(&name, releases);
+                }
+                Some(Ok((Load::Needs(name, path), Ok(Found::Metadata(text))))) => {
+                    plan.needs_are_here(&name, &path, &text);
+                }
+                // pip asks for it again, and says what is wrong.
+                Some(_) | None => {}
+            }
+            let is_settled = loading.is_empty();
+            let up_to = if is_settled {
+                MAX_AHEAD_BYTES
+            } else {
+                SMALL_BYTES
+            };
+            for release in plan
+                .chosen()
+                .filter(|release| (1..=up_to).contains(&release.size))
+            {
+                if is_file(&release.path) && sent.insert(release.path.clone()) {
+                    if cache
+                        .as_deref()
+                        .is_some_and(|cache| is_in(cache, &release.path))
+                    {
+                        let mut kept = lock(&self.kept);
+                        if kept.len() == MAX_KEPT_NAMES {
+                            kept.clear();
+                        }
+                        kept.insert(release.path.clone());
+                    } else {
+                        self.start(&release.path, Some(release.size));
+                    }
+                }
+            }
+            if is_settled && !plan.has_loads() {
+                return;
             }
         }
     }
+
+    async fn releases(&self, install: &str, name: &str, machine: Arc<Machine>) -> Result<Found> {
+        ensure!(is_plain(name), "not a name");
+        let list = self.list(install, name).await?;
+        let _turn = self.unpacking.acquire().await?;
+        let releases = tokio::task::spawn_blocking(move || {
+            anyhow::Ok(machine.releases(serde_json::from_slice(&list.unpack()?)?))
+        });
+        Ok(Found::Releases(releases.await??))
+    }
+
+    async fn metadata(self: &Arc<Self>, path: &str) -> Result<Found> {
+        ensure!(is_file(path), "not a file");
+        let file = self.start(&format!("{path}.metadata"), None).wait().await;
+        let file = file.context("it couldn't be loaded")?;
+        Ok(Found::Metadata(
+            String::from_utf8_lossy(&file.body).into_owned(),
+        ))
+    }
+}
+
+/// Whether pip has the file from an install without SkyMux.
+fn is_in(cache: &Path, path: &str) -> bool {
+    let name = Sha224::digest(format!("{FILES_HOST}{path}"));
+    let name: String = name.iter().map(|byte| format!("{byte:02x}")).collect();
+    let folders = name[..5].chars().map(String::from).collect::<PathBuf>();
+    let file = folders.join(&name);
+    ["http-v2", "http"]
+        .iter()
+        .any(|kind| cache.join(kind).join(&file).exists())
+}
+
+enum Found {
+    Releases(Vec<Release>),
+    Metadata(String),
 }
 
 #[cfg(test)]
@@ -424,9 +510,9 @@ mod tests {
     #[test]
     fn a_website_is_not_pip() {
         let headers = |agent: &str| vec![format!("User-Agent: {agent}\r\n")];
-        assert!(is_allowed(&headers("pip/24.0 {}")));
-        assert!(!is_allowed(&headers("Mozilla/5.0 (X11) pip/24.0")));
-        assert!(!is_allowed(&[]));
+        assert!(is_pip(&headers("pip/24.0 {}")));
+        assert!(!is_pip(&headers("Mozilla/5.0 (X11) pip/24.0")));
+        assert!(!is_pip(&[]));
     }
 
     #[test]

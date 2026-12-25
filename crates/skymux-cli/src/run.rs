@@ -1,5 +1,6 @@
 //! `skymux run`: runs a developer tool so that it, and everything it starts, goes through SkyMux.
 
+mod ask;
 mod npm;
 mod pip;
 mod settings;
@@ -143,8 +144,8 @@ pub(crate) async fn run_command(args: RunArgs) -> Result<()> {
     }
     if Path::new(name).file_name() == Some(OsStr::new("npm")) {
         command.envs(npm::prepare(program, rest, &args.http_proxy).await);
-    } else if let Some((python, rest)) = pip::python_of(Path::new(program), rest) {
-        command.envs(pip::prepare(&python, rest, &args.http_proxy).await);
+    } else if let Some((pip, rest)) = pip::read_command(program, rest) {
+        command.envs(pip::prepare(&pip, rest, &args.http_proxy).await);
     }
     become_program(command)
 }

@@ -1912,6 +1912,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "sha2",
  "skymux-core",
  "skymux-eval",
  "skymux-net",

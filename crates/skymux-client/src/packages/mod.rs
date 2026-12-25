@@ -1,11 +1,15 @@
 //! A package registry on this device, for `skymux run`. It answers from what SkyMux worked out ahead,
 //! and passes everything else on to the real registry, over this device's own encrypted connection.
 
+mod ahead;
 mod answers;
 mod npm;
 mod origin;
 mod pypi;
+mod requirement;
+mod version;
 
+pub use ahead::{Installed, PipRequest};
 pub use answers::RUN_HEADER;
 use answers::{answer_with, header, pass_on};
 use anyhow::{anyhow, ensure, Context, Result};
@@ -75,6 +79,14 @@ fn tls(also: Option<RootCertStore>) -> Result<Arc<ClientConfig>> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(config))
+}
+
+fn random_name() -> Result<String> {
+    let mut name = [0; 8];
+    SystemRandom::new()
+        .fill(&mut name)
+        .map_err(|_| anyhow!("no random numbers"))?;
+    Ok(name.map(|b| format!("{b:02x}")).concat())
 }
 
 /// Whether npm would look this up as a word instead of a range.
