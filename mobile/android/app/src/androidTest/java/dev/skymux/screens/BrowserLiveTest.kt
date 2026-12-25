@@ -75,13 +75,16 @@ class BrowserLiveTest {
 
     @After
     fun stopEngine() {
-        if (::activity.isInitialized) {
-            instrumentation.runOnMainSync {
-                web().clearCache(true)
-                activity.finish()
-            }
-            instrumentation.waitForIdleSync()
-        }
+        if (::activity.isInitialized) close(activity)
+        stopSkyMux()
+    }
+
+    private fun close(browser: BrowserActivity) {
+        instrumentation.runOnMainSync { browser.finish() }
+        waitFor("the browser to close", 30) { browser.isDestroyed }
+    }
+
+    private fun stopSkyMux() {
         VpnState.current = VpnState.State.DISCONNECTED
         SkyMuxBridge.stop()
         link.close()
@@ -91,14 +94,19 @@ class BrowserLiveTest {
     @Test
     fun opensThePageItLoadedEarly() {
         readAheadOnce()
-        // Again after closing the browser, with the app still running, and now with words first as well.
-        stopEngine()
+        // Again in a new browser with words first as well. Android often destroys the browser that was
+        // closed only after the new one has loaded a page early, and the delay can change by then too.
+        val earlier = activity
+        stopSkyMux()
         startEngine()
         BrowserActivity.slowMs = 0.0
-        readAheadOnce()
+        readAheadOnce {
+            close(earlier)
+            BrowserActivity.slowMs = 1e9
+        }
     }
 
-    private fun readAheadOnce() {
+    private fun readAheadOnce(whileItWaits: () -> Unit = {}) {
         Log.i(TAG, "WebView ${WebViewCompat.getCurrentWebViewPackage(app)?.versionName}")
         assertTrue("this WebView can't read ahead", WebViewFeature.isFeatureSupported(WebViewFeature.PRERENDER_WITH_URL))
         startBrowser()
@@ -109,6 +117,7 @@ class BrowserLiveTest {
         saveScreenshot("page")
         waitFor("a page to load early", 60) { prefs.today.loaded == 1 }
         waitFor("its data", 60) { prefs.today.bytes > 0 }
+        whileItWaits()
         SystemClock.sleep(8_000)
         assertTrue("the engine carried the pages", EngineStatus.parse(SkyMuxBridge.statusJson())!!.receivedBytes > 20_000)
 
@@ -177,7 +186,8 @@ class BrowserLiveTest {
 
     private fun startBrowser() {
         activity = instrumentation.startActivitySync(
-            Intent(app, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            // A new one even if the earlier one is still there.
+            Intent(app, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
         ) as BrowserActivity
     }
 

@@ -141,6 +141,7 @@ class BrowserActivity : Page() {
             return
         }
         web = view
+        openBrowsers += this
         findViewById<FrameLayout>(R.id.web).addView(view, 0, ViewGroup.LayoutParams(MATCH, MATCH))
         // Android can end the app without telling it, so what it left behind goes now.
         if (savedInstanceState == null) forget(view)
@@ -174,7 +175,10 @@ class BrowserActivity : Page() {
     override fun onDestroy() {
         readAhead.stop()
         web?.let {
-            if (isFinishing) forget(it)
+            openBrowsers -= this
+            // Android can take seconds to get here. What every browser shares would by then be missing
+            // from one opened since, and clearing the cache also drops the page it loaded early.
+            if (isFinishing && openBrowsers.isEmpty()) forget(it)
             (it.parent as? ViewGroup)?.removeView(it)
             it.destroy()
         }
@@ -289,6 +293,9 @@ class BrowserActivity : Page() {
         val view = web ?: return
         val wanted = canShowWords && prefs.wordsFirst && proxied == true && delayMs >= slowMs
         if (wanted == (wordsFirst != null)) return
+        // Adding or removing a script makes the WebView drop a page loaded early, which is worth more. The
+        // delay often changes while someone reads. What a person chooses counts at once.
+        if (readAhead.hasPage && prefs.wordsFirst && proxied == true) return
         wordsFirst?.remove()
         // In a world of its own, so the page and the script can't change each other's code.
         // From there its request also skips the site's service worker, which could answer with other words or ask twice.
@@ -552,6 +559,9 @@ class BrowserActivity : Page() {
     companion object {
         /** Round trip from which words are worth showing before the rest of a page, as in background.js. */
         internal var slowMs = 200.0
+
+        /** Browsers that haven't been destroyed yet. */
+        private val openBrowsers = mutableSetOf<BrowserActivity>()
 
         private const val TAG = "SkyMux"
         private const val PICK_FILES = 1
