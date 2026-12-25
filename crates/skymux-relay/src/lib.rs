@@ -15,12 +15,14 @@ mod dns;
 mod edge;
 mod express;
 mod http;
+mod machine;
 #[cfg(target_os = "linux")]
 mod nitro;
 mod origin;
 mod owner;
 mod packages;
 mod pairing;
+mod people;
 mod places;
 mod read_ahead;
 mod room;
