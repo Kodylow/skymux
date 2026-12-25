@@ -213,5 +213,5 @@ globalThis.SkyMuxLinks = (() => {
     return text === null || ACTION_PHRASES.test(text) || words(text).some((word) => SENSITIVE.test(word));
   }
 
-  return { PRIVATE_FIELD, actsItself, safeUrl, safeLink, likelyNext, onScreen, isSignedIn, isAction, isPrivate, isSensitive };
+  return { PRIVATE_FIELD, actsItself, safeUrl, safeLink, likelyNext, onScreen, isSignedIn, isMessage, isAction, isPrivate, isSensitive };
 })();
