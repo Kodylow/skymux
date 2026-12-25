@@ -15,10 +15,19 @@ use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 use crate::tuning::{Changes, Tuning};
 
-/// Bytes a stream may keep waiting for a carrier: a quarter of what may be on the way, within these
-/// limits. More would only sit in memory, and what the sender finds more urgent would wait behind it.
+/// How long the link takes for what a stream may keep waiting for a carrier. More would only sit in
+/// memory, and the answer to a new request would wait behind it.
+const QUEUED_FOR: f64 = 0.1;
+/// A large transfer may keep this share of what may be on the way, so that it can fill the link after
+/// many acknowledgements at once.
+const LARGE_QUEUED: usize = 4;
 const MIN_QUEUED: usize = 16 * 1024;
 pub(super) const MAX_QUEUED: usize = 256 * 1024;
+/// What a site may still have on its way to the relay, or in its own queue, when a request reaches it.
+const OLD_ELSEWHERE: u64 = 64 * 1024;
+/// A page asks for its parts in quick succession. A request after a pause this long is probably a
+/// click, or something that the page can't go on without.
+const PAUSE: Duration = Duration::from_millis(300);
 /// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
 pub(super) const PROBE_PIECES: usize = 14;
 /// Background streams wait this many round trips after a page last did something, because the page
@@ -62,6 +71,8 @@ pub(super) struct State {
     pub(super) ready: [VecDeque<Key>; BACKGROUND + 1],
     /// When a page last opened a stream or sent something.
     pub(super) page_at: Option<Instant>,
+    /// When a stream was last asked for more.
+    pub(super) asked_at: Option<Instant>,
     /// Since when background streams have been held back.
     pub(super) held_since: Option<Instant>,
     pub(super) networks: Networks,
@@ -232,14 +243,19 @@ impl State {
         share.set_crowded(most);
     }
 
-    /// Bytes a stream may keep waiting for a carrier.
-    pub(super) fn max_queued(&self) -> usize {
+    /// Bytes `stream` may keep waiting for a carrier.
+    pub(super) fn max_queued(&self, stream: &OutStream) -> usize {
         // How much waits decides whether a second network is worth using.
         if self.lanes.count(Network::Extra) > 0 {
             return MAX_QUEUED;
         }
-        let on_way = self.networks.get(Network::Main).link.bulk_limit();
-        (on_way / 4).clamp(MIN_QUEUED, MAX_QUEUED)
+        let link = &self.networks.get(Network::Main).link;
+        let most = if stream.level() >= LEVELS.len() {
+            link.bulk_limit() / LARGE_QUEUED
+        } else {
+            (link.speed() * QUEUED_FOR) as usize
+        };
+        most.clamp(MIN_QUEUED, MAX_QUEUED)
     }
 
     /// Puts a stream in line if it has something to send.
@@ -250,19 +266,29 @@ impl State {
         if !stream.scheduled {
             stream.scheduled = true;
             let level = stream.level();
-            self.ready[level].push_back(key);
+            stream.first &= level < START_LEVELS;
+            if stream.first {
+                self.ready[level].push_front(key);
+            } else {
+                self.ready[level].push_back(key);
+            }
         }
         self.wake(1);
     }
 
-    /// Forgets how much a stream sent, and moves it ahead if it is in line.
+    /// The stream was asked for more: forgets how much it sent, and moves it ahead if it is in line.
+    /// The answer comes after what is left of the old one, so that has to go first too.
     pub(super) fn renew(&mut self, key: Key) {
         let Some(stream) = self.streams.get_mut(key) else {
             return;
         };
+        let now = Instant::now();
         let before = stream.level();
+        stream.first = self.asked_at.is_none_or(|at| now - at > PAUSE);
+        self.asked_at = Some(now);
         stream.recent = 0;
-        if !stream.scheduled || stream.level() == before {
+        stream.old = stream.queue.len() as u64 + OLD_ELSEWHERE;
+        if !stream.scheduled || stream.level() == before && !stream.first {
             return;
         }
         stream.scheduled = false;
@@ -504,7 +530,9 @@ impl State {
             };
             let (frame, eager) = if let Some(chunk) = stream.queue.take(size) {
                 let len = chunk.len() as u64;
-                stream.recent += if fair { 0 } else { len };
+                let old = stream.old.min(len);
+                stream.old -= old;
+                stream.recent += if fair { 0 } else { len - old };
                 (Frame::data(sid, offset, chunk), offset < EAGER_BYTES)
             } else if stream.finished {
                 stream.finished = false;
