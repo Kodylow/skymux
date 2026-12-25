@@ -273,6 +273,8 @@ impl State {
                 }
             }
         }
+        // Several carriers may be lost together, and the other end needs the oldest item first.
+        self.lost.make_contiguous().sort_unstable();
         gone.wake.notify_one();
         let reports = &mut self.networks.get_mut(gone.network).reports;
         reports.lose_lane(lane, &self.lanes, Instant::now());
@@ -466,6 +468,9 @@ impl State {
             }
             if link.holds_back(now) && link.in_call() || self.yields(lane, now, level) {
                 return None;
+            }
+            if let Some(id) = self.left_behind(lane, level < PAGE_LEVELS) {
+                return Some(id);
             }
             let choice = self.view(here, now).choose(level >= PAGE_LEVELS, || {
                 let ahead = self.ready[..=level].iter().flatten();
@@ -669,6 +674,23 @@ impl State {
             .filter(|id| {
                 self.items.get(*id).is_some_and(|item| {
                     !item.lanes.iter().any(beside) && (any || self.is_urgent(item))
+                })
+            })
+            .min()
+    }
+
+    /// The oldest item that is only on carriers from before the link was gone. The other end can't use
+    /// what came after it, so it goes out before new data.
+    fn left_behind(&self, lane: u32, urgent: bool) -> Option<Key> {
+        let this = self.lanes.get(lane)?;
+        let is_old = |l: &Lane| this.outlives(l);
+        let gone = |l: &u32| self.lanes.get(*l).is_none_or(is_old);
+        let sent = self.lanes.iter().filter(|l| is_old(l));
+        sent.flat_map(|l| l.sent.iter().map(|sent| sent.id))
+            .filter(|id| {
+                let item = self.items.get(*id);
+                item.is_some_and(|item| {
+                    item.lanes.iter().all(gone) && (!urgent || self.is_urgent(item))
                 })
             })
             .min()

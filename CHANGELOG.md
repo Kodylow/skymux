@@ -5,6 +5,14 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Faster
+
+- Downloads go on sooner after your connection was gone for a few seconds, as in a tunnel or while a plane
+  changes satellites. In our tests with gaps of 2.5 to 12 seconds, that took 0.2 seconds instead of 0.5
+  on mobile data, and 1.8 instead of 2.8 on a high satellite. The connections were simulated.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
