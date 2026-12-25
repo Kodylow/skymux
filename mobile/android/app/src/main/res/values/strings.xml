@@ -89,7 +89,7 @@
 
     <!-- Asked before Android\'s own VPN prompt. Wording: store/vpn-disclosure.md -->
     <string name="consent_title">Let SkyMux handle your Wi‑Fi traffic?</string>
-    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' internet traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, most of that traffic also goes through a relay server. Calls go straight out, unless the relay carries calls too. Sites closer to you than the relay open directly: they see your own internet address, and the Wi‑Fi can see which sites you open. You can turn that off in Settings. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>
+    <string name="consent_body">SkyMux uses Android\'s VPN permission to pass your apps\' internet traffic through SkyMux on this phone. That is how it retries slow connections.\n\nWith Boost off, SkyMux connects straight to each site and sends nothing about your browsing to us.\n\nWith Boost on, most of that traffic also goes through a relay server. Calls go straight out, unless the relay carries calls too. Sites closer to you than the relay open directly. SkyMux tries most sites directly to find those, so any site may see your own internet address, and the Wi‑Fi can see which sites you open. You can turn that off in Settings. The relay can see which sites you connect to and how much data moves, but not what is on pages that use HTTPS, unless you open one in Express. We don\'t keep a history of the sites you visit or sell your data.</string>
     <string name="consent_accept">Accept</string>
     <string name="consent_decline">Not now</string>
 
@@ -183,7 +183,7 @@
     <string name="direct_sites">Sites without Boost</string>
     <string name="direct_sites_text">For sites that turn you away while Boost is on</string>
     <string name="always_boost">Use Boost for nearby sites too</string>
-    <string name="always_boost_text">Sites closer to you than the server open directly, because that is faster. They see your phone\'s internet address, and the Wi‑Fi can see which sites you open. Turn this on to send them through Boost, from the next time you turn SkyMux on. While Boost can\'t be reached, sites still open directly.</string>
+    <string name="always_boost_text">Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your phone\'s internet address, and the Wi‑Fi can see which sites you open. Turn this on to send them through Boost, from the next time you turn SkyMux on. While Boost can\'t be reached, sites still open directly.</string>
     <string name="direct_add">Add a site</string>
     <string name="direct_hint" translatable="false">example.com</string>
     <string name="direct_not_a_site">Type a site\'s name, such as example.com.</string>

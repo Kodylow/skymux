@@ -334,7 +334,8 @@ async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infall
     println!("SkyMux is on, through {at} ({delay:.0} ms delay).");
     if !args.always_relay {
         println!(
-            "Sites that are closer than the relay open directly and see this device's own address. \
+            "Sites that are closer than the relay open directly. To find those, SkyMux tries most \
+             sites directly, so any site may see this device's own address. \
              To prevent that, add --always-relay."
         );
     }

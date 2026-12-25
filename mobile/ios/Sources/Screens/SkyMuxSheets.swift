@@ -265,7 +265,7 @@ private struct SkyMuxDataNote: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
             Text("With Boost, your server can see which sites you connect to, but not what is on secure pages, unless you open one in Express.")
-            Text("Sites closer to you than your server open directly. They see your own internet address, and the Wi‑Fi can see which sites you open, as without SkyMux.")
+            Text("Sites closer to you than your server open directly. SkyMux tries most sites directly to find those, so any site may see your own internet address, and the Wi‑Fi can see which sites you open, as without SkyMux.")
             SkyMuxPrivacyLink()
         }
         .font(.subheadline)
