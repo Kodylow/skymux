@@ -56,14 +56,14 @@ Chrome opened 24 public websites on GitHub's machines, over [recordings of real 
 - **On the ground** (Starlink in a car, restaurant Wi-Fi, 4G and a fast train, 20 comparisons) Boost showed text 1.2 times sooner and Express 1.6 times. SkyMux without a relay changed nothing.
 - **The whole page** finished 1.8 times sooner with Boost on high satellites, and 1.6 times where the site asked for about the same number of files both times. The extension did not change that. Without a relay it was 1.4 and 1.2 times.
 - **The next page:** after 20 seconds of reading, the test opened the link that the extension would guess. On 17 pages over high satellites the extension with Boost had it ready. Its text showed after 0.06 seconds instead of 1.4. This holds only if the guess is right, and the extension found something to guess on 8 of the 24 sites.
-- **The words of more pages** (added after 0.9.0, 25 December 2026, GitHub run 51704570850): the same 24 sites over 14 recordings of high satellites, with Boost. After 20 seconds of reading the test pointed at a random link on the screen for 0.3 seconds and clicked it. On 49 clicks the next page's first text took 1.6 seconds without SkyMux, 1.4 with the extension from 0.9.0 and 0.7 with the new one (medians). Its words were ready on 28 clicks, which took 0.2 seconds instead of 0.9. On the other 21 it made no clear difference. People don't click at random, so their share of ready pages will differ. Sites that change pages without a real page load, such as react.dev and aljazeera.com, are not in these numbers, and neither is the first page of a visit, which is no faster. The extension used about 0.3 MB more. After this run it became stricter about links that act and about pages where someone is signed in. The addresses of all links that were ready still pass, but how often a page is skipped now was not measured again.
+- **The words of more pages** (added after 0.9.0, 25 December 2026, GitHub runs 51704570850 and 51719927128): the same 24 sites over 14 recordings of high satellites, with Boost. After 20 seconds of reading the test pointed at a random link on the screen for 0.3 seconds and clicked it. On 97 clicks in two runs the next page's first text took 1.6 seconds without SkyMux, 1.2 with the extension from 0.9.0 and 0.7 with the new one (medians). Its words were ready on 54 clicks, which took 0.2 seconds instead of 0.9 to 1.0. On the others it made no clear difference. Between the runs the extension became stricter about links that act and about pages where someone is signed in. The second run alone, with the stricter rules, had 48 clicks: 1.6 seconds without SkyMux, 1.1 with the old extension and 0.8 with the new one, and the words were ready on 26. People don't click at random, so their share of ready pages will differ. Sites that change pages without a real page load, such as react.dev and aljazeera.com, are not in these numbers, and neither is the first page of a visit, which is no faster. The extension used 0.1 to 0.3 MB more.
 
 What this does not show:
 
 - A replay is not a flight, and the other limits [below](#real-websites-over-recorded-connections) hold here too.
 - Express was slower than the page without SkyMux in 8 of the 134 comparisons. Some sites, such as Delta's, turn out to need their full page, which then opens after the relay has tried.
 - One site, apnews.com, often refused GitHub's machines. Seven comparisons with a refused page are left out.
-- The Android app's browser was not part of it. It now has [Words first](read-ahead.md#words-first) too. On an emulator with WebView 149, over a link with 600 ms of delay and no other limit, five public pages showed text after 0.86 seconds instead of 1.47 (medians of 20 pairs, 1.7 times sooner, `BrowserLiveTest`, 24 December 2026). No phone and no plane recording was tried.
+- The Android app's browser was not part of it. It now has [Words first](read-ahead.md#words-first) too. On an emulator with WebView 149, over a link with 600 ms of delay and no other limit, five public pages showed text after 0.86 seconds instead of 1.47 (medians of 20 pairs, 1.7 times sooner, `BrowserLiveTest`, 24 December 2026). With the words of more pages loaded ahead as well, a linked page showed text 0.23 seconds after the tap instead of 0.96 (medians of 10 pairs on 4 public sites, `showsANextPageFromWordsItLoadedEarly`, 25 December 2026). Those were taps on links whose words were ready. That took 0.02 to 0.07 MB for each page read on three of the sites, and 1.9 MB on Wikipedia, whose pages are long. No phone and no plane recording was tried.
 
 Measured on 24 December 2026 at `a597782`, before the Express page work was shared out between people. The older test below started a new browser for each page, which makes the wait without SkyMux longer.
 
@@ -295,6 +295,35 @@ What this does not show:
 - It makes nothing faster elsewhere. On seven other simulated networks, from home Wi-Fi to satellites and one that blocks the second port, pages finished between 3% sooner and 4% later than without it, which is about the noise of 6 runs.
 
 Measured on 24 December 2026 on a 4-core Linux cloud machine.
+
+## Installing packages
+
+On recordings of real plane Wi-Fi, `skymux run npm install` took 23 seconds instead of 150 for a small project with Vite and React, and `skymux run pip install "fastapi[standard]"` took 35 instead of 176.
+
+These are medians of ten runs each on 25 December 2026: two at different moments of each of five recordings, four from planes with high satellites and one from a Starlink plane. All 100 runs finished. "Times as fast" compares runs over the same moment and is their geometric mean.
+
+| Command | Without | With `skymux run` | Times as fast | Downloaded |
+| --- | ---: | ---: | ---: | ---: |
+| `npm install`, Vite and React, 308 packages | 150 s | 23 s | 6.0 | 71 → 21 MB |
+| `npm install express`, 65 packages | 27 s | 6.3 s | 3.9 | 1.8 → 1.4 MB |
+| `npm ci`, the first project with its lockfile | 23 s | 20 s | 1.2 | 21 → 21 MB |
+| `pip install "fastapi[standard]"`, 59 packages | 176 s | 35 s | 4.1 | 23 → 24 MB |
+| `pip install requests`, 5 packages | 17 s | 8.5 s | 1.8 | 1.2 → 1.3 MB |
+
+An earlier single run on each recording, with SkyMux as a plain proxy, was about as fast as without it for `git clone`, `cargo fetch`, `npm install` and `pip install` (1.0 to 1.1 times).
+
+With and without `skymux run`, npm wrote the same `package-lock.json` for 21 sets of popular packages, and pip chose the same versions for 18. One more set of each can't be installed, and failed the same way.
+
+What this does not show:
+
+- The recordings were played back with `skymux-dev link`, and nobody has tried this on a plane.
+- The registries' real answers were recorded once and played back by a server next to the relay. The real ones take longer to answer, on both sides. Looking up a very large project for the first time can take much longer than here: up to 46 seconds for 1,166 packages while the server was still recording.
+- npm and pip started with empty caches. A tool that has the packages already gains little.
+- On a fast connection `skymux run pip install` can take a second or two longer.
+
+### Typing in a remote terminal
+
+On a link that adds 600 ms per round trip, a letter typed in `skymux run ssh` showed after 7 to 8 ms, against 430 to 620 with `ssh` (median of 20 to 41 letters in each of six programs). Between 23 of 41 letters (`vim`) and 35 of 38 (`tmux`) showed within 50 ms. The others waited for their echo as usual, because nothing had been echoed yet since Enter or an arrow key, or because they were commands. At the end, the screen was the same as with `ssh` in the shell, `vim`, `nano`, `tmux`, `less` and Python. This link has a fixed delay and loses nothing.
 
 ## Quick check
 

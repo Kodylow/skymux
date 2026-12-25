@@ -1,0 +1,27 @@
+//! The options of `skymux fix`.
+
+use super::token::TokenArgs;
+
+/// Options of `skymux fix`.
+#[derive(clap::Args)]
+pub(crate) struct FixArgs {
+    /// A website that is slow, such as example.com
+    pub(crate) website: Option<String>,
+    /// Try Boost with this relay instead of the saved one
+    #[arg(long)]
+    pub(crate) relay: Option<String>,
+    #[command(flatten)]
+    pub(crate) token: TokenArgs,
+    /// Only look for the cause, and try nothing
+    #[arg(long)]
+    pub(crate) check_only: bool,
+    /// What the Wi-Fi radio says, from the Mac app: the command can't ask it there
+    #[arg(long, hide = true, allow_negative_numbers = true)]
+    pub(crate) signal_dbm: Option<i32>,
+    /// The frequency of the Wi-Fi channel, from the Mac app as well
+    #[arg(long, hide = true)]
+    pub(crate) frequency_mhz: Option<u32>,
+    /// Print the results as JSON
+    #[arg(long)]
+    pub(crate) json: bool,
+}

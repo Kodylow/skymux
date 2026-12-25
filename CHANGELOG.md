@@ -39,6 +39,15 @@ downloads are not faster there.
 
 ### Added
 
+- **Install packages on a plane.** `skymux run npm install` and `skymux run pip install` take a fraction
+  of the time, and pick the same versions. On recordings of real plane Wi-Fi, a small web project
+  installed in 23 seconds instead of 150, and a Python web framework in 35 instead of 176.
+  `skymux run` also works for `git`, AI coding tools and any other program that follows the proxy
+  settings. With npm, the relay learns which packages you install. See
+  [Coding on a plane](docs/coding.md).
+- **Letters show at once in a remote terminal.** With `skymux run ssh my-server`, what you type doesn't
+  wait for its echo from the other side of a satellite. The server needs nothing new. See
+  [A remote terminal](docs/coding.md#a-remote-terminal).
 - **Read a page without installing anything.** Someone on slow Wi-Fi opens `/read` on a relay's website
   in any browser, types an address or a search, and gets one small copy of the page. The relay can
   read those pages. It is off until the relay's owner sets `--visitor-pages-per-day`.
@@ -199,8 +208,11 @@ downloads are not faster there.
   instead of 9.4, about as fast as with no backup at all.
 - **The Chrome extension has the words of up to 12 linked pages ready while you read.** In a test over
   recordings of planes with high satellites, the next page showed its first text after 0.7 seconds
-  instead of 1.4. It uses about 0.3 MB more for each page you read, and skips links that do something,
+  instead of 1.2. It uses 0.1 to 0.3 MB more for each page you read, and skips links that do something,
   such as signing out.
+- **The Android app's browser does the same on slow Wi-Fi.** On an emulator with 600 ms of delay, a linked
+  page whose words were ready showed text 0.2 seconds after the tap instead of 1.0. It works only on Wi-Fi,
+  and stops at about 3 MB for a page you read.
 - **Read a page before it has finished loading.** On a slow connection, the browser extension shows a
   page's headings and paragraphs as soon as they arrive, instead of a white page until all styles and
   scripts are there. The site gets no extra request, and the relay still can't read the page. On

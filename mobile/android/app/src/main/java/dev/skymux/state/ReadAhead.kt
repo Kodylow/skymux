@@ -11,7 +11,8 @@ import org.json.JSONObject
 /**
  * Decides when the browser loads the next page early: SkyMux is on, the connection is quiet, and
  * guesses on this site have been paying off. The rules match the desktop extension's background.js,
- * except that a phone keeps one page ready instead of two, to save memory.
+ * except that a phone keeps one page ready instead of two, to save memory. Where a page takes long to
+ * show anything, it first loads only the words of several others.
  *
  * Site names stay in this object, which lives as long as the browser. Main thread only.
  */
@@ -20,12 +21,20 @@ internal class ReadAhead(private val browser: Browser) {
         /** Finds likely next pages on the page shown and passes them to [links]. */
         fun findLinks()
 
+        /** Loads only these pages themselves, and calls [wordsCame] for each. */
+        fun loadWords(urls: List<String>)
+
+        fun stopWords(urls: List<String>)
+
         fun load(url: String)
 
         fun stopLoading()
 
         fun count(loaded: Int = 0, opened: Int = 0, bytes: Long = 0)
     }
+
+    /** Links to likely next pages, best first, and those of which the words are worth having. */
+    class Found(val next: List<String>, val words: List<String>)
 
     private class Ahead(val url: String, val since: Long) {
         var bytes = 0L
@@ -46,15 +55,33 @@ internal class ReadAhead(private val browser: Browser) {
     val hasPage get() = ahead != null
     private var guessed = false
     private var searched = false
+
+    /** Pages of which the words were asked for, and those of them that haven't come yet. */
+    private val words = HashSet<String>()
+    private val awaited = HashSet<String>()
+    private val refusals = HashMap<String, Int>()
+    private var wordsBytes = 0L
+    private var wordsHeardAt = 0L
+    private var countsWords = false
+    private var helpsWithWords = false
+    private var isQuiet = false
+    private var busyTicks = 0
     private var lastBytes: Long? = null
     private var now = 0L
 
     /** The person moved to [url]. A different page still waiting was a wrong guess. */
     fun arrived(url: String) {
-        ahead?.takeIf { it.url != withoutHash(url) }?.let { missed ->
-            val site = siteOf(missed.url)
-            wrong[site] = (wrong[site] ?: 0) + 1
+        val opened = withoutHash(url)
+        if (opened in words) {
+            wrong.remove(siteOf(url))
+            browser.count(opened = 1)
+        } else {
+            (ahead?.url?.takeIf { it != opened } ?: words.firstOrNull())?.let { missed ->
+                val site = siteOf(missed)
+                wrong[site] = (wrong[site] ?: 0) + 1
+            }
         }
+        stopWords(keep = opened)
         stop()
         page = url
         remember(url)
@@ -64,6 +91,8 @@ internal class ReadAhead(private val browser: Browser) {
     fun open(url: String): Boolean {
         val match = ahead?.takeIf { it.url == url } ?: return false
         ahead = null
+        stopWords(keep = url)
+        words.clear()
         wrong.remove(siteOf(match.url))
         browser.count(opened = 1)
         return true
@@ -89,8 +118,26 @@ internal class ReadAhead(private val browser: Browser) {
         if (ahead?.url == url) ahead = null
     }
 
+    /** The words of [url] are there, or the site refused to send them. */
+    fun wordsCame(url: String, isRefused: Boolean) {
+        if (!awaited.remove(url) || !isRefused) return
+        val site = siteOf(url)
+        refusals[site] = (refusals[site] ?: 0) + 1
+    }
+
+    /** Ends what is still on its way, except [keep]. */
+    private fun stopWords(keep: String? = null) {
+        val rest = awaited.filter { it != keep }
+        awaited.clear()
+        countsWords = false
+        if (rest.isNotEmpty()) browser.stopWords(rest)
+    }
+
     /** Leaves the current page alone from here on, and drops what was loaded for it. */
     fun stop() {
+        stopWords()
+        words.clear()
+        wordsBytes = 0
         if (ahead != null) browser.stopLoading()
         ahead = null
         guessed = false
@@ -100,33 +147,57 @@ internal class ReadAhead(private val browser: Browser) {
     }
 
     /** Null from [found] means that the page is still loading. */
-    fun links(found: List<String>?) {
+    fun links(found: Found?) {
         val from = page ?: return
         if (found == null) return
+        if (wantsWords(from)) {
+            val fresh = found.words.map(::withoutHash).distinct()
+                .filter { isSafe(it, from) && it !in read && it !in words && it != ahead?.url }
+                .take(minOf(WORDS_AT_ONCE, MOST_WORDS - words.size))
+            if (fresh.isNotEmpty()) {
+                words += fresh
+                awaited += fresh
+                wordsHeardAt = now
+                countsWords = true
+                browser.count(loaded = fresh.size)
+                // The best guess waits until these are there. It is much larger.
+                return browser.loadWords(fresh)
+            }
+        }
+        if (!isQuiet) return
         searched = true
         if (guessed || ahead != null) return
-        val url = found.firstOrNull { isSafe(it, from) && withoutHash(it) !in read } ?: return
+        val url = found.next.firstOrNull { isSafe(it, from) && withoutHash(it) !in read } ?: return
         guessed = true
         ahead = Ahead(url, now)
-        browser.count(loaded = 1)
+        if (url !in words) browser.count(loaded = 1)
         browser.load(url)
     }
 
-    /** Called every [TICK_MS] with the bytes SkyMux has received, or null while it can't be used. */
-    fun tick(nowMs: Long, received: Long?) {
+    private fun wantsWords(from: String) =
+        helpsWithWords && words.size < MOST_WORDS && wordsBytes <= WORDS_LIMIT_BYTES && (refusals[siteOf(from)] ?: 0) < REFUSALS_ALLOWED
+
+    /**
+     * Called every [TICK_MS] with the bytes SkyMux has received, or null while it can't be used.
+     * [helpsWithWords] says whether a page would show its words before the rest of it.
+     */
+    fun tick(nowMs: Long, received: Long?, helpsWithWords: Boolean = false) {
         now = nowMs
+        this.helpsWithWords = helpsWithWords
         val before = lastBytes
         lastBytes = received
+        if (received == null) stopWords()
         if (received == null || before == null) return
         val used = (received - before).coerceAtLeast(0)
         val quiet = used < QUIET_BYTES
+        isQuiet = quiet
         val loading = ahead
-        if (loading != null) {
-            if (!loading.done) follow(loading, used, quiet)
-            return
-        }
+        if (loading?.done == false) return follow(loading, used, quiet)
+        if (countsWords) return followWords(used, quiet)
         val from = page ?: return
-        if (guessed || searched || !quiet || !from.startsWith("https://")) return
+        if (searched || !from.startsWith("https://") || (guessed && !wantsWords(from))) return
+        // Some pages never go quiet, and words are small.
+        if (quiet) busyTicks = 0 else if (!wantsWords(from) || ++busyTicks % BUSY_TICKS != 0) return
         val site = siteOf(from)
         if (site in swaps || (wrong[site] ?: 0) >= WRONG_GUESSES_ALLOWED) return
         browser.findLinks()
@@ -151,6 +222,15 @@ internal class ReadAhead(private val browser: Browser) {
         }
     }
 
+    private fun followWords(used: Long, quiet: Boolean) {
+        if (used > 0) browser.count(bytes = used)
+        wordsBytes += used
+        if (!quiet) wordsHeardAt = now
+        if (wordsBytes > WORDS_LIMIT_BYTES) stopWords()
+        // The rest may still come, but the page on show is waiting for its best guess.
+        countsWords = awaited.isNotEmpty() && now - wordsHeardAt <= SILENCE_LIMIT_MS
+    }
+
     private fun remember(url: String) {
         read.remove(withoutHash(url))
         read += withoutHash(url)
@@ -168,39 +248,52 @@ internal class ReadAhead(private val browser: Browser) {
         private const val SILENCE_LIMIT_MS = 10_000L
         private const val WRONG_GUESSES_ALLOWED = 4
         private const val REMEMBERED_PAGES = 300
+        private const val WORDS_AT_ONCE = 12
+
+        /** A WebView keeps no more than this. */
+        const val MOST_WORDS = 20
+        private const val WORDS_LIMIT_BYTES = 3 * 1024 * 1024L
+        private const val REFUSALS_ALLOWED = 2
+        private const val BUSY_TICKS = 4
 
         /**
-         * A script that returns the links worth loading, best first, or null while the page loads.
+         * A script that returns the links worth loading for [parse], or null while the page loads.
          * [linksJs] is the desktop extension's links.js.
          */
         fun script(linksJs: String) = """(() => {
             if (document.readyState !== "complete") return null;
             try {
                 $linksJs
-                const { likelyNext, isPrivate } = globalThis.SkyMuxLinks;
+                const { likelyNext, onScreen, isSignedIn, isPrivate } = globalThis.SkyMuxLinks;
                 delete globalThis.SkyMuxLinks;
-                return isPrivate(document) ? [] : likelyNext(document);
+                if (isPrivate(document)) return {};
+                return { next: likelyNext(document), words: isSignedIn(document) ? [] : onScreen(document, $WORDS_AT_ONCE) };
             } catch {
-                return [];
+                return {};
             }
         })()"""
 
         /**
-         * Makes a tap on the link to [url] go to [OPEN] instead. A link's own navigation makes the
-         * WebView throw away the page loaded early; only the app asking for the address shows it.
+         * Makes a tap on a link to one of [urls] on the page [from] go to [OPEN] instead. A link's own
+         * navigation makes the WebView throw away what it loaded early, or ask the site again; only the app
+         * asking for the address shows it.
          */
-        fun tapScript(url: String) = """addEventListener("click", (event) => {
-            if (event.defaultPrevented || event.target.closest?.("a[href]")?.href !== ${JSONObject.quote(url)}) return;
+        fun tapScript(urls: List<String>, from: String) = """document.URL === ${JSONObject.quote(from)} && addEventListener("click", (event) => {
+            const href = event.target.closest?.("a[href]")?.href;
+            if (event.defaultPrevented || !${JSONArray(urls)}.includes(href)) return;
             event.preventDefault();
-            location.href = "$OPEN:";
+            location.href = "$OPEN:" + encodeURIComponent(href);
         })"""
 
         /** Reads what [script] returned. The page can change the answer, so [links] checks it. */
-        fun parse(json: String?): List<String>? = try {
-            if (json == null || json == "null") null else JSONArray(json).let { a -> List(a.length()) { a.optString(it) } }
+        fun parse(json: String?): Found? = try {
+            if (json == null || json == "null") null else JSONObject(json).run { Found(list("next"), list("words")) }
         } catch (_: JSONException) {
-            emptyList()
+            Found(emptyList(), emptyList())
         }
+
+        private fun JSONObject.list(name: String) =
+            optJSONArray(name)?.let { all -> List(all.length()) { all.optString(it) } }.orEmpty()
 
         /** Only https pages on the same site as the page on show. */
         fun isSafe(url: String, from: String): Boolean {

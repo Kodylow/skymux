@@ -18,6 +18,7 @@ pub mod mode;
 mod names;
 pub mod pac;
 mod pack_list;
+mod packages;
 mod packing;
 mod ping;
 pub mod probe;
@@ -44,6 +45,7 @@ pub use mode::{Diagnostics, Mode, Proxies, Status};
 pub use pack_list::{
     pack_status, remove_page, ArrivedPage, LaterPage, PackChange, PackChoices, PackStatus,
 };
+pub use packages::{Installed, PipRequest, Prepared, Registries, RUN_HEADER};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};
 pub use probe::{
     build_pinned_edge_url, compare_with_direct, parse_probe_url, probe_http_via_edge_pinned,

@@ -1,5 +1,6 @@
 use crate::auth::ProxyAuth;
 use crate::learning::LearningConfig;
+use crate::packages::Registries;
 use crate::saved::SavedPages;
 use rustls::ServerConfig;
 use skymux_net::{EgressPolicy, EnclaveTrust};
@@ -55,6 +56,8 @@ pub struct ClientListenConfig {
     pub learning: LearningConfig,
     /// Who may load Express pages.
     pub express_loader: ExpressLoader,
+    /// What answers npm and pip for `skymux run`, if this program offers that.
+    pub packages: Option<Registries>,
     /// How many files this program may open, if it runs nothing but SkyMux. Sets how many app
     /// connections it takes at once. `None` inside someone's app, which needs files of its own.
     pub open_files: Option<u64>,
@@ -113,6 +116,7 @@ impl Default for ClientListenConfig {
             saved_pages: None,
             learning: LearningConfig::default(),
             express_loader: ExpressLoader::default(),
+            packages: None,
             open_files: None,
             proxy_auth: None,
             lan_share: false,

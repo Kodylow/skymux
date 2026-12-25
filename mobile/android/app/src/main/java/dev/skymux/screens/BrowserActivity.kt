@@ -40,13 +40,20 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import android.window.OnBackInvokedDispatcher
+import androidx.annotation.OptIn
+import androidx.webkit.PrefetchException
+import androidx.webkit.PrefetchNetworkException
+import androidx.webkit.PrefetchParameters
+import androidx.webkit.PrefetchResult
 import androidx.webkit.PrerenderException
 import androidx.webkit.PrerenderOperationCallback
+import androidx.webkit.Profile
 import androidx.webkit.ProxyConfig
 import androidx.webkit.ProxyController
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewOutcomeReceiver
 import dev.skymux.BuildConfig
 import dev.skymux.R
 import dev.skymux.background.Components
@@ -111,7 +118,12 @@ class BrowserActivity : Page() {
     private var isOffline = false
     private var pickedFiles: ValueCallback<Array<Uri>>? = null
     private var loading: CancellationSignal? = null
-    private var aheadUrl: String? = null
+
+    /** Pages whose words are on their way. Clearing the cache drops those that came. */
+    private val wordLoads = HashMap<String, CancellationSignal>()
+
+    /** Links on the page that come to the app when they are tapped. */
+    private val tappable = HashSet<String>()
     private var delayMs = 0.0
     private var receivedBefore = 0L
 
@@ -122,6 +134,10 @@ class BrowserActivity : Page() {
         override fun findLinks() {
             web?.evaluateJavascript(linkScript) { found -> if (visible) links(found) }
         }
+
+        override fun loadWords(urls: List<String>) = loadWordsAhead(urls)
+
+        override fun stopWords(urls: List<String>) = urls.forEach { wordLoads.remove(it)?.cancel() }
 
         override fun load(url: String) = loadAhead(url)
 
@@ -374,7 +390,9 @@ class BrowserActivity : Page() {
             // A guess isn't worth mobile data, also when that only helps weak Wi-Fi out.
             val usable = engine != null && engine.healthy > 0 && !engine.addsMobileData &&
                 prefs.isOn && canReadAhead && isOnWifi()
-            readAhead.tick(SystemClock.elapsedRealtime(), engine?.receivedBytes.takeIf { usable })
+            readAhead.tick(
+                SystemClock.elapsedRealtime(), engine?.receivedBytes.takeIf { usable }, wordsFirst != null && canKeepWords,
+            )
             main.removeCallbacks(tick)
             main.postDelayed(tick, ReadAhead.TICK_MS)
         }
@@ -474,16 +492,55 @@ class BrowserActivity : Page() {
             !getSystemService(ActivityManager::class.java).isLowRamDevice
     }
 
+    private val canKeepWords by lazy {
+        // The library hides the name of the second one, which covers how many pages and how long.
+        WebViewFeature.isFeatureSupported(WebViewFeature.PROFILE_URL_PREFETCH) &&
+            WebViewFeature.isFeatureSupported("PREFETCH_CACHE_V1")
+    }
+
     private fun isOnWifi(): Boolean {
         val networks = getSystemService(ConnectivityManager::class.java)
         return networks.getNetworkCapabilities(networks.activeNetwork)
             ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     }
 
+    private fun catchTaps(view: WebView, urls: List<String>) {
+        tappable += urls
+        view.evaluateJavascript(ReadAhead.tapScript(urls, view.url ?: return), null)
+    }
+
+    /** Has the WebView keep these pages, without their styles, pictures and scripts, so words.js can show them. */
+    @OptIn(Profile.ExperimentalUrlPrefetch::class)
+    private fun loadWordsAhead(urls: List<String>) {
+        val view = web ?: return
+        catchTaps(view, urls)
+        val pages = WebViewCompat.getProfile(view).prefetchCache
+        pages.maxPrefetches = ReadAhead.MOST_WORDS
+        pages.prefetchTtlSeconds = WORDS_KEPT_SECONDS
+        // What the browser says about itself when someone opens a page.
+        val asUsual = PrefetchParameters.Builder().setShouldSendClientHints(true).build()
+        for (url in urls) {
+            val signal = CancellationSignal()
+            wordLoads[url] = signal
+            pages.prefetchUrlAsync(
+                url, signal, mainExecutor, asUsual,
+                object : WebViewOutcomeReceiver<PrefetchResult, PrefetchException> {
+                    override fun onResult(result: PrefetchResult) = came(isRefused = false)
+
+                    override fun onError(error: PrefetchException) =
+                        came(isRefused = error is PrefetchNetworkException && error.httpResponseStatusCode >= 400)
+
+                    private fun came(isRefused: Boolean) {
+                        if (wordLoads.remove(url, signal)) readAhead.wordsCame(url, isRefused)
+                    }
+                },
+            )
+        }
+    }
+
     private fun loadAhead(url: String) {
         val view = web ?: return
-        aheadUrl = url
-        view.evaluateJavascript(ReadAhead.tapScript(url), null)
+        catchTaps(view, listOf(url))
         val signal = CancellationSignal()
         loading = signal
         WebViewCompat.prerenderUrlAsync(
@@ -522,8 +579,8 @@ class BrowserActivity : Page() {
             return when (request.url.scheme?.lowercase()) {
                 "https" -> false
                 ReadAhead.OPEN -> {
-                    // Pages can come here without a tap too. It only opens a page of their own site.
-                    aheadUrl?.let { ready ->
+                    // Pages can come here without a tap too. It only opens what was loaded early for them.
+                    Uri.decode(request.url.encodedSchemeSpecificPart).takeIf { it in tappable }?.let { ready ->
                         readAhead.open(ready)
                         go(ready)
                     }
@@ -550,7 +607,7 @@ class BrowserActivity : Page() {
             if (expectsPage) {
                 expectsPage = false
                 upgraded = null
-                aheadUrl = null
+                tappable.clear()
                 readAhead.arrived(url)
                 SavedPages.noteVisit(this@BrowserActivity, url)
             } else {
@@ -720,6 +777,7 @@ class BrowserActivity : Page() {
 
         private const val TAG = "SkyMux"
         private const val PICK_FILES = 1
+        private const val WORDS_KEPT_SECONDS = 300 // As in Chrome. The WebView's own choice is 60.
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private val APP_SCHEMES = setOf("mailto", "tel", "sms", "geo", "market")
         private val PAGE_SCHEMES = setOf("about", "blob", "data")

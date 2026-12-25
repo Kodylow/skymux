@@ -1,6 +1,6 @@
 //! Loads the parts of a page through the relay's egress policy.
 
-use super::cpu::CpuShare;
+use crate::cores::CpuShare;
 use crate::edge::OriginFetcher;
 use crate::owner::Owner;
 use bytes::Bytes;

@@ -23,7 +23,8 @@ from phone import APP, Screen, adb, full_id, install_helpers, shell
 RELAY_PORT = 8444
 SKYMUX = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[2])
-PAGE = "en.wikipedia.org/wiki/Airplane"
+# Wikipedia often turns GitHub's machines down (429).
+PAGE = "docs.python.org/3/library/asyncio.html"
 SCREEN = Screen()
 
 
@@ -133,13 +134,13 @@ def a_page_waits_for_wifi_and_opens_from_its_notification():
     assert not notification(), "it used mobile data without a yes"
     networks("wifi", "data")
     print("   ", wait_for("the notification after Wi-Fi was turned on", 90, notification))
-    assert "Airplane" in notification()
+    assert "asyncio" in notification()
     shell("cmd statusbar expand-notifications")
     time.sleep(2)
     screenshot("notification")
     go_offline()
     tap("Your page is ready")
-    wait_for("the page, offline and with SkyMux off", 20, lambda: shows("fixed-wing"))
+    wait_for("the page, offline and with SkyMux off", 20, lambda: shows("concurrent code"))
     screenshot("page")
     assert not notification()
 
@@ -176,7 +177,7 @@ def it_works_while_skymux_is_on(relay_link):
     time.sleep(5)
     open_screen("BrowserActivity")
     tap("address")
-    shell("input text en.wikipedia.org/wiki/Helicopter")
+    shell("input text docs.python.org/3/library/socket.html")
     shell("input keyevent ENTER")
     tap("keep", 40)
     wait_for("it waits", 10, lambda: find("kept_cancel"))
@@ -185,7 +186,7 @@ def it_works_while_skymux_is_on(relay_link):
     time.sleep(1)
     shell("input keyevent HOME")
     networks("wifi", "data")
-    print("   ", wait_for("the notification after Wi-Fi was turned on", 120, lambda: "elicopter" in (notification() or "") and notification()))
+    print("   ", wait_for("the notification after Wi-Fi was turned on", 120, lambda: "socket" in (notification() or "") and notification()))
 
 
 def read_in_express(address):
