@@ -61,6 +61,7 @@
         "app",
         "ws_io",
         "vsock",
+        "places",
         "origin",
         "owner",
         "dns",

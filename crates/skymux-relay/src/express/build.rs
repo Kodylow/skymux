@@ -2,11 +2,13 @@
 
 use super::answers::{sought_word, Answer};
 use super::html::{self, Page};
+use super::images::Shrunk;
 use super::loader::{Loader, Response};
+use super::picture_loads::PictureLoads;
 use super::pictures::PictureQueue;
 use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
-use super::{browser, css, described, images};
+use super::{browser, css, described};
 use crate::edge::OriginFetcher;
 use anyhow::anyhow;
 use bytes::Bytes;
@@ -23,7 +25,8 @@ const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
 const PARALLEL_FETCHES: usize = 8;
-/// Wait for another preview before sending a full image, which on a slow link would delay it.
+/// Wait for another preview before sending full images, which on a slow link would delay it. After
+/// that they go at the pace of the link.
 const PREVIEW_WAIT: Duration = Duration::from_millis(300);
 /// Room for a picture that is not here yet. Its own shape replaces this once it is.
 const UNLOADED_CSS: &str = "img{aspect-ratio:auto 3/2}";
@@ -121,39 +124,52 @@ pub(super) async fn build(
     }
 
     // They finish in any order, because each one names the slot it fills.
-    let images = slots.into_iter().map(|slot| {
-        let cpu = loader.cpu.clone();
-        let loaded = loader.clone().load_part(slot.url.clone(), usize::MAX);
-        async move {
-            let resp = loaded.await?;
-            cpu.run(move || {
-                let content_type = resp.header("content-type").to_ascii_lowercase();
-                let image = images::shrink(&content_type, resp.body)?;
-                let preview = image.preview.filter(|_| previews);
-                Some((
-                    preview.map(|p| p.into_style(&slot)),
-                    image.full.into_style(&slot),
-                ))
-            })
-            .await?
-        }
-    });
-    let mut images = futures_util::stream::iter(images).buffer_unordered(PARALLEL_FETCHES);
+    let urls: Vec<_> = slots.iter().map(|slot| slot.url.clone()).collect();
+    let styles = move |i: usize, image: Shrunk| {
+        let preview = image.preview.filter(|_| previews);
+        let preview = preview.map(|preview| preview.into_style(&slots[i]));
+        (preview, image.full.into_style(&slots[i]))
+    };
+    let mut images = PictureLoads::new(urls.into_iter().enumerate(), loader, styles);
     let mut full_images = VecDeque::new();
+    let mut has_waited = false;
     loop {
-        // A later rule wins, so an image replaces its preview.
-        let style = match tokio::time::timeout(PREVIEW_WAIT, images.next()).await {
-            Ok(Some(None)) => continue,
-            Ok(Some(Some((Some(preview), full)))) => {
-                full_images.push_back(full);
-                preview
+        let patience = async {
+            if has_waited {
+                sink.drained().await;
+            } else {
+                tokio::time::sleep(PREVIEW_WAIT).await;
             }
-            Ok(Some(Some((None, full)))) => full,
+        };
+        let next = tokio::select! {
+            biased;
+            next = images.next(true) => Some(next),
+            () = patience => None,
+        };
+        // A later rule wins, so an image replaces its preview.
+        let style = match next {
+            Some(Some((_, None))) => continue,
+            Some(Some((_, Some((preview, full))))) => {
+                has_waited = false;
+                match preview {
+                    Some(preview) => {
+                        full_images.push_back(full);
+                        preview
+                    }
+                    None => full,
+                }
+            }
             // No more previews, or the next one takes long.
             ended => match full_images.pop_front() {
-                Some(full) => full,
-                None if ended.is_ok() => break,
-                None => continue,
+                Some(full) => {
+                    has_waited = true;
+                    full
+                }
+                None if ended.is_some() => break,
+                None => {
+                    has_waited = false;
+                    continue;
+                }
             },
         };
         let mut piece = Vec::new();

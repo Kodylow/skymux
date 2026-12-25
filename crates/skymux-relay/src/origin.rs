@@ -1,6 +1,7 @@
 //! Origin-side HTTP/1.1 exchange for the opt-in edge gateway: connection reuse, address racing,
 //! and response framing.
 
+use crate::places::Place;
 use anyhow::{anyhow, bail, Result};
 use rustls::ClientConfig;
 use rustls_pki_types::ServerName;
@@ -72,6 +73,8 @@ pub(crate) struct OriginRequest {
     pub(crate) authenticated: bool,
     /// Time for the whole response.
     pub(crate) read_timeout: Duration,
+    /// Told when the answer begins, and must allow reading the rest.
+    pub(crate) place: Option<Arc<Place>>,
 }
 
 impl OriginRequest {
@@ -291,6 +294,9 @@ async fn exchange(
                 error: anyhow!("origin closed the connection without responding"),
                 closed_unanswered: true,
             });
+        }
+        if let Some(place) = &req.place {
+            place.answered().await;
         }
         Ok(read_response(stream, req.is_head, max_bytes).await?)
     };
@@ -613,6 +619,7 @@ mod tests {
             replayable: true,
             authenticated: false,
             read_timeout: READ_TIMEOUT,
+            place: None,
         }
     }
 
@@ -672,6 +679,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(moved_conns.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_late_answer_is_not_read_without_a_place() {
+        let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let places = Arc::new(tokio::sync::Semaphore::new(1));
+        let place = Arc::new(Place::take(&places).unwrap());
+        let mut req = get(site.local_addr().unwrap());
+        req.place = Some(place.clone());
+        let addr = site.local_addr().unwrap();
+        let waiting = place.clone();
+        let load = tokio::spawn(async move {
+            let up = upstream();
+            waiting
+                .during(up.fetch(&req, Way::Direct(&[addr]), 1024))
+                .await
+        });
+        let (mut sock, _) = site.accept().await.unwrap();
+        assert!(sock.read(&mut [0; 1024]).await.unwrap() > 0);
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        while !place.is_overdue() {
+            tokio::task::yield_now().await;
+        }
+        let other = Place::take(&places).unwrap();
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        sock.write_all(answer).await.unwrap();
+        while !place.is_answered() {
+            tokio::task::yield_now().await;
+        }
+        for _ in 0..100 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!load.is_finished());
+        other.leave();
+        assert!(load.await.unwrap().unwrap().ends_with(b"ok"));
     }
 
     #[tokio::test]

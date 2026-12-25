@@ -342,3 +342,56 @@ async fn a_page_gets_the_search_that_its_site_describes() {
     let action = format!("name=\"url\" value=\"{url}find\"");
     assert!(html.contains(&action), "{html}");
 }
+
+#[tokio::test]
+async fn pictures_that_never_answer_do_not_hold_up_the_others() {
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", site.local_addr().unwrap());
+    let (asked, mut requests) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = site.accept().await {
+            let asked = asked.clone();
+            tokio::spawn(async move {
+                let mut head = [0; 1024];
+                let n = sock.read(&mut head).await.unwrap_or(0);
+                if head[..n].starts_with(b"GET / ") {
+                    let dead: String = (0..8).map(|i| format!("<img src=/dead{i}>")).collect();
+                    let page = format!("<body><p>text{dead}<img src=/good></body>");
+                    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ";
+                    let answer = format!("{head}{}\r\n\r\n{page}", page.len());
+                    let _ = sock.write_all(answer.as_bytes()).await;
+                } else {
+                    let _ = asked.send(head[..n].starts_with(b"GET /good "));
+                    // Never answered.
+                    let _ = sock.read(&mut head).await;
+                }
+            });
+        }
+    });
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    for (sid, picture_key) in [(1, None), (3, Some([1; 16]))] {
+        let request = ExpressRequest {
+            page_id: [220 + sid as u8; 16],
+            offset: 0,
+            url: url.clone(),
+            user_agent: String::new(),
+            accept_language: String::new(),
+            is_for_later: false,
+            known: Vec::new(),
+            picture_key,
+            wanted_picture: None,
+            plays_video: false,
+        };
+        let payload = serde_json::to_vec(&request).unwrap();
+        carrier.send(&Frame::express(sid, payload.into())).await;
+        for _ in 0..8 {
+            assert_eq!(requests.recv().await, Some(false));
+        }
+        // Less than the time after which the dead ones are given up.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(1)).await;
+        tokio::time::resume();
+        let next = tokio::time::timeout(Duration::from_secs(3), requests.recv()).await;
+        assert_eq!(next, Ok(Some(true)));
+    }
+}

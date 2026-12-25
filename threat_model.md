@@ -228,9 +228,10 @@ The relay loads the pictures that a page lists as soon as it sends the page, and
 request from the browser only changes the order in which they are sent. A picture that failed, or that no page is
 bringing, is never loaded again for that page. Otherwise a site could hide a missing picture behind
 a style for `:hover` or a filled-in field, and learn when the reader moves the pointer or types.
-The relay
-always loads them in the same order, so what the browser asks for does not change what the site
-sees. The site can tell when the reader leaves before all are loaded, because the requests stop. A
+Which
+picture the relay loads next depends only on the page and on how soon the sites answer: while an answer
+is overdue, pictures from sites that do answer go first. So what the browser asks for does not change
+what a site sees, but a site can tell that another one on the same page is slow. The site can tell when the reader leaves before all are loaded, because the requests stop. A
 page with more than 4 MB of pictures loads at the pace of the reader's link. The relay learns which
 pictures the browser asks for. Someone who only sees the encrypted link sees
 sizes and times, as with ordinary browsing. Sealed Express sends all pictures in the page and asks

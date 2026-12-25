@@ -20,6 +20,7 @@ mod images;
 #[cfg(target_os = "linux")]
 mod jail;
 mod loader;
+mod picture_loads;
 mod pictures;
 mod pieces;
 #[cfg_attr(not(target_os = "linux"), path = "no_player.rs")]
