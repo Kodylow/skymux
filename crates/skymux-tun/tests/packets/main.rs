@@ -249,3 +249,30 @@ async fn unusual_dns_records_fail_cleanly_when_no_server_answers() {
     );
     assert_eq!(phone.look_up("printer").await, None);
 }
+
+/// Answers one DNS query with itself, marked as a reply that found nothing.
+async fn dns_server() -> SocketAddr {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut buf = [0; 512];
+        let (len, from) = socket.recv_from(&mut buf).await.unwrap();
+        (buf[2], buf[3]) = (0x81, 0x80);
+        socket.send_to(&buf[..len], from).await.unwrap();
+    });
+    address
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unusual_dns_records_are_asked_of_the_network_the_phone_is_on_now() {
+    let phone = RawPhone::start(None, vec![dns_server().await]);
+    let dns = SocketAddrV4::new(skymux_tun::DNS_SERVER, 53);
+    let question = query("_sip._tcp.example.com", 33);
+    let found =
+        |answer| matches!(answer, Answer::Udp(reply) if reply[..4] == [0x12, 0x34, 0x81, 0x80]);
+    assert!(found(phone.ask(dns, &question).await));
+
+    // That server was on the Wi-Fi which the phone has left, so it is silent from here on.
+    phone.tun.use_dns_servers(vec![dns_server().await]);
+    assert!(found(phone.ask(dns, &question).await));
+}

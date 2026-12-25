@@ -15,6 +15,7 @@ import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
 import dev.skymux.flight.FlightRules
 import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.AppPrefs
 import kotlin.concurrent.thread
 
 /** Looks at the Wi-Fi the phone has joined, and offers SkyMux or turns it on. */
@@ -29,6 +30,7 @@ internal object FlightWatch {
         val wifi = CabinNetworks.workingWifi(context)
         if (wifi == null) {
             FlightAlarm.listen(context)
+            if (waiting) FlightAlarm.watchSignIn(context)
             return
         }
         if (waiting) FlightAssist.resumeAfterSignIn(context)
@@ -65,7 +67,11 @@ class FlightCheckService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         thread(name = "flight-check") {
             try {
-                FlightWatch.check(applicationContext)
+                if (params.jobId == FlightAlarm.JOB_REVIVE) {
+                    FlightAssist.revive(applicationContext)
+                } else {
+                    FlightWatch.check(applicationContext)
+                }
             } catch (e: Exception) {
                 AppLogBuffer.log("FLIGHT", "check failed: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -82,8 +88,15 @@ class FlightReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             Components.ACTION_WIFI_READY -> FlightAlarm.checkNow(context)
-            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED ->
+            Intent.ACTION_BOOT_COMPLETED -> {
+                AppPrefs(context).endedOn = false // After a restart, SkyMux waits for the switch.
                 FlightAlarm.rearmAfterRestart(context)
+            }
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                FlightAlarm.rearmAfterRestart(context)
+                // An update ends the app, and Android doesn't start it again.
+                FlightAssist.revive(context, afterUpdate = true)
+            }
             Components.ACTION_FLIGHT_DISMISSED -> FlightMemory.snoozeFlight(context)
             Components.ACTION_SATELLITE_DISMISSED -> FlightMemory.snoozeSatellite(context, dismissed = true)
             Components.ACTION_CANCEL_WAITING -> FlightAssist.stopWaiting(context)

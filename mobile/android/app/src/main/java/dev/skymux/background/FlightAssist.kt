@@ -14,6 +14,8 @@ import dev.skymux.flight.CabinWifi
 import dev.skymux.flight.FlightContext
 import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
+import dev.skymux.state.AppLogBuffer
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 
 /**
@@ -26,6 +28,8 @@ object FlightAssist {
 
     private const val TAG = "FlightAssist"
     private const val REQUEST_NOTIFICATIONS = 7301
+    private const val LOOK_AGAIN_MS = 15 * 60_000L
+    private const val REVIVE_AGAIN_MS = 60_000L
 
     /** True while a start that this class made has not been reported as failed. */
     @Volatile
@@ -77,6 +81,25 @@ object FlightAssist {
         }
     }
 
+    /** Turns SkyMux on again if the app ended while it was on. If it keeps ending, it stays off. */
+    internal fun revive(context: Context, afterUpdate: Boolean = false) {
+        if (VpnState.isOn) {
+            FlightAlarm.reviveWhenGone(context, LOOK_AGAIN_MS)
+            return
+        }
+        val prefs = AppPrefs(context)
+        if (!prefs.endedOn) return
+        val now = System.currentTimeMillis()
+        val isTooSoon = !afterUpdate && now - prefs.revivedAt in 0 until REVIVE_AGAIN_MS
+        AppLogBuffer.log("VPN", "the app ended while SkyMux was on, turning it on again: ${!isTooSoon}")
+        if (isTooSoon) {
+            prefs.endedOn = false
+        } else {
+            prefs.revivedAt = now
+            start(context, FlightMemory.wasAutomatic(context))
+        }
+    }
+
     internal fun stop(context: Context) {
         stopWaiting(context)
         if (VpnState.isOn) context.startService(Components.vpn(context, Components.ACTION_STOP))
@@ -100,6 +123,7 @@ object FlightAssist {
         FlightMemory.startWaiting(context, automatic)
         FlightNotifications.showSignIn(context)
         FlightAlarm.listen(context)
+        FlightAlarm.watchSignIn(context)
     }
 
     internal fun stopWaiting(context: Context) {

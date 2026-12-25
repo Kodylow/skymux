@@ -81,7 +81,15 @@ class SkyMuxVpnService : VpnService() {
             }
         }
 
-        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) = chooseNames(link)
+        override fun onLinkPropertiesChanged(network: Network, link: LinkProperties) {
+            chooseNames(link)
+            // Those of the last network often answer only there.
+            try {
+                SkyMuxBridge.useDnsServers(dnsServers(link).toString())
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to name the network's DNS servers", t)
+            }
+        }
 
         override fun onAvailable(network: Network) {
             Log.i(TAG, "The phone uses network $network")
@@ -291,6 +299,8 @@ class SkyMuxVpnService : VpnService() {
 
         trip.engineStarted()
         VpnState.current = VpnState.State.CONNECTED
+        AppPrefs(this).endedOn = true
+        FlightAlarm.reviveWhenGone(this)
         VpnState.lastError = null
         // Without a relay, nothing could put the two networks together.
         if (!isDirectMode) mobileData.engineStarted()
@@ -300,13 +310,15 @@ class SkyMuxVpnService : VpnService() {
         val connectivity = getSystemService(ConnectivityManager::class.java)
         // While the VPN is up, the active network is the VPN, and its server is this engine.
         val link = connectivity?.run { getLinkProperties(networkCallback.current) ?: getLinkProperties(activeNetwork) }
-        val dns = link?.dnsServers.orEmpty()
         return JSONObject().apply {
             put("mtu", VPN_MTU)
-            // Link-local servers need an interface name, which the engine doesn't take.
-            put("dns_servers", JSONArray(dns.filterNot { it.isLinkLocalAddress }.map { it.hostAddress }))
+            put("dns_servers", dnsServers(link))
         }.toString()
     }
+
+    /** Without link-local ones, which need an interface name that the engine doesn't take. */
+    private fun dnsServers(link: LinkProperties?) =
+        JSONArray(link?.dnsServers.orEmpty().filterNot { it.isLinkLocalAddress }.map { it.hostAddress })
 
     private fun failAndStop(reason: String) {
         AppLogBuffer.log("VPN", "ERROR: $reason")
@@ -317,6 +329,8 @@ class SkyMuxVpnService : VpnService() {
 
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
+        AppPrefs(this).endedOn = false
+        FlightAlarm.stopReviving(this)
         trip.stop()
         mobileData.engineStopping()
         try {
