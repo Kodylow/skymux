@@ -34,6 +34,7 @@ downloads are not faster there.
 - `deploy/flight-day-setup.sh` is gone. Use `deploy/install.sh` for a relay.
 - SkyMux listens only on the device it runs on. The dashboard is now a small status page, and sharing
   a computer's SkyMux with other devices is gone, along with its passwords, tokens and certificates.
+- The speed check is gone. Fix slow internet compares pages with and without SkyMux, and finds the cause.
 - Relays no longer connect to port 25, which is for sending mail between servers.
 - The Android download no longer installs on Chromebooks or emulators with Intel or AMD chips.
 - Building from source needs Rust 1.88 or newer, and 1.91 for the phone library.
@@ -360,7 +361,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
   back. `skymux forget` removes the saved relay.
 - `skymux connect --whole-mac` sends all of a Mac's traffic through SkyMux and puts the Mac's own
   proxy settings back when SkyMux stops.
-- Direct Mode has the same speed check and problem report as a relay connection.
+- Direct Mode has the same problem report as a relay connection.
 
 **Relays**
 
@@ -378,7 +379,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 - The apps and the website are rebuilt around one switch and one sentence about what
   is happening. On means a real page got through. If the plane's Wi-Fi needs a sign-in, SkyMux says
   so.
-- The speed check shows both times, and says so when SkyMux isn't helping.
 - Downloads, uploads and pages use all relay connections at once, so a lost packet on one no longer
   slows the others. Pages go ahead of large files.
 - A page you open while something downloads over a slow link starts sooner. On a simulated 2.5 Mbps

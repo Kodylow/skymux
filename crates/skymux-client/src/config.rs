@@ -1,16 +1,9 @@
 use crate::learning::LearningConfig;
 use crate::packages::Registries;
 use crate::saved::SavedPages;
-use skymux_net::EgressPolicy;
 use std::net::IpAddr;
 use std::time::Duration;
 
-/// Uses https because a relay carries only port 443 by default.
-pub const DEFAULT_PROBE_URL: &str = "https://1.1.1.1/cdn-cgi/trace";
-pub const MAX_PROBE_ROUNDS: usize = 5;
-pub const MAX_PROBE_REDIRECTS: usize = 5;
-pub const MAX_PROBE_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_CONTROL_MAX_CONCURRENT_CONNS: usize = 64;
 pub const DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS: usize = 60;
 pub const DEFAULT_CONTROL_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
@@ -39,13 +32,6 @@ pub struct ClientListenConfig {
     /// How many files this program may open, if it runs nothing but SkyMux. Sets how many app
     /// connections it takes at once. `None` inside someone's app, which needs files of its own.
     pub open_files: Option<u64>,
-    /// Egress policy applied to both direct and tunneled diagnostic probe destinations
-    /// (including DNS-resolved addresses and HTTP redirects). Defaults to default-deny
-    /// for loopback, private IPv4/IPv6, CGNAT, and link-local/metadata ranges.
-    pub probe_egress_policy: EgressPolicy,
-    /// Total deadline for one speed test (covering DNS, connects, handshakes, redirects, and
-    /// response reads).
-    pub probe_timeout: Duration,
     /// Maximum number of concurrent connections accepted by the control server.
     pub control_max_concurrent_connections: usize,
     /// Maximum number of control HTTP requests allowed per client IP within `control_rate_limit_window`.
@@ -69,8 +55,6 @@ impl Default for ClientListenConfig {
             learning: LearningConfig::default(),
             packages: None,
             open_files: None,
-            probe_egress_policy: EgressPolicy::default(),
-            probe_timeout: DEFAULT_PROBE_TIMEOUT,
             control_max_concurrent_connections: DEFAULT_CONTROL_MAX_CONCURRENT_CONNS,
             control_rate_limit_max_requests: DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS,
             control_rate_limit_window: DEFAULT_CONTROL_RATE_LIMIT_WINDOW,

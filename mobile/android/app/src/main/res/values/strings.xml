@@ -12,7 +12,6 @@
     <string name="turn_off">Off</string>
     <string name="settings">Settings</string>
     <string name="details">Details</string>
-    <string name="speed_check">Speed check</string>
     <string name="privacy_policy">Privacy policy</string>
     <string name="report_problem">Report a problem</string>
     <string name="no_browser">No browser found. Open %1$s on any device.</string>
@@ -232,19 +231,7 @@
     <string name="error_bundle">That setup bundle is incomplete. Copy all of it, then paste again.</string>
     <string name="error_storage">This phone couldn\'t save the settings securely. Restart it, then try again.</string>
 
-    <!-- Speed check -->
-    <string name="speed_intro">Loads a small test page with and without SkyMux, and compares the times on this Wi‑Fi.</string>
-    <string name="speed_needs_on">SkyMux has to be on for this check.</string>
-    <string name="speed_start">Start speed check</string>
-    <string name="speed_again">Check again</string>
-    <string name="speed_better">Pages start %1$s× sooner with SkyMux</string>
-    <string name="speed_loaded">Pages load both ways</string>
-    <string name="speed_same">SkyMux isn\'t helping on this Wi‑Fi right now</string>
-    <string name="speed_failed_text">The check couldn\'t be completed, because a test page didn\'t load. Close other VPN or proxy apps, then try again.</string>
-    <string name="speed_without">Without SkyMux</string>
-    <string name="speed_with">With SkyMux</string>
-    <string name="speed_note">Middle result of %1$d page loads each way.</string>
-    <string name="speed_note_direct">One page load each way. Without Boost, SkyMux mostly helps when Wi‑Fi drops data, and one check can\'t show that.</string>
+    <!-- Used on several screens -->
     <string name="turn_on_skymux">Turn on SkyMux</string>
     <string name="seconds">%1$s s</string>
     <string name="milliseconds">%1$d ms</string>

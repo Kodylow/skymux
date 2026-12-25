@@ -159,7 +159,6 @@ public enum SkyMuxTunnelTarget: Equatable {
 public enum SkyMuxProviderMessage: Hashable {
     case status
     case diagnostics
-    case speedCheck
     case savedPages
     /// Answered with the pages that are left.
     case removePage(String)
@@ -177,7 +176,6 @@ public enum SkyMuxProviderMessage: Hashable {
         switch self {
         case .status: return "status"
         case .diagnostics: return "diagnostics"
-        case .speedCheck: return "speed-check"
         case .savedPages: return "saved-pages"
         case .removePage(let url): return Self.removePrefix + url
         case .packList: return "pack-list"
@@ -188,7 +186,7 @@ public enum SkyMuxProviderMessage: Hashable {
 
     public init?(text: String) {
         let plain: [SkyMuxProviderMessage] = [
-            .status, .diagnostics, .speedCheck, .savedPages, .packList,
+            .status, .diagnostics, .savedPages, .packList,
             .shareLearning(true), .shareLearning(false),
         ]
         if let message = plain.first(where: { $0.text == text }) {

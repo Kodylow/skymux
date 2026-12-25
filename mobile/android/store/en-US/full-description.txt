@@ -6,7 +6,7 @@ BOOST
 On very slow Wi-Fi, Boost sends your traffic over several connections at once through a relay server, so one stalled connection holds up less of the page. You can connect your own server with a 6-digit code, or enter a pass code for the SkyMux server.
 
 SEE IF IT HELPS
-Run a speed check on the Wi-Fi you are using and compare the results with and without SkyMux.
+Tap Fix slow internet. SkyMux finds out what slows you down, tries a fix and shows the times with and without it.
 
 HOW SKYMUX USES ANDROID'S VPN PERMISSION
 SkyMux uses Android's VpnService to pass other apps' web traffic through SkyMux on your phone. This is how it speeds up connections, and it is the only reason it asks for the permission.

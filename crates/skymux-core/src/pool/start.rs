@@ -126,7 +126,6 @@ impl CarrierPool {
             activity: Arc::new(Activity::new()),
             radio: Arc::new(Radio::default()),
             events: Mutex::new(VecDeque::with_capacity(256)),
-            ab_probes: Mutex::new(VecDeque::with_capacity(32)),
         });
 
         for idx in 1..=pool.config.num_carriers {

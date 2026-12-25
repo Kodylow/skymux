@@ -23,7 +23,7 @@ let expected: [String: [String]] = [
     "saved-pages": ["Saved pages", "Open without internet"],
     "packing": ["Pack before a flight", "Pack for me", "Stories your pages link to", "Use mobile data"],
     "share-question": ["On with Boost", "faster for everyone", "Never which sites you visit", "No thanks"],
-    "fix": ["Fix slow internet", "Finds out what slows you down", "Find the cause", "Speed check"],
+    "fix": ["Fix slow internet", "Finds out what slows you down", "Find the cause"],
     "fixed": ["Fix slow internet", "Your router's queue", "sooner with SkyMux", "Turn on Boost", "Check again"],
 ]
 

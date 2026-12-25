@@ -37,7 +37,6 @@ enum Notice: Equatable {
     }
 }
 
-enum SpeedCheckState: Equatable { case idle, needsSkyMux, checking, done(SpeedCheck), failed }
 
 enum CheckupState: Equatable {
     /// `step` is what the check says it is doing.
@@ -53,7 +52,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var session = Session()
     @Published var page: Page = .main { didSet { setupProblem = nil } }
     @Published var notice: Notice?
-    @Published private(set) var speedCheck: SpeedCheckState = .idle
 
     @Published private(set) var checkup: CheckupState = .idle
     /// Counts checks, so that one that was stopped can't answer for the next.
@@ -186,13 +184,11 @@ final class AppModel: ObservableObject {
 
     private func turnOn(boost: Bool) {
         withdrawOffer()
-        speedCheck = .idle
         send { $0.turnOn(boost: boost, now: $1) }
     }
 
     func turnOff() {
         notice = nil
-        speedCheck = .idle
         send { session, _ in session.turnOff() }
     }
 
@@ -674,21 +670,6 @@ final class AppModel: ObservableObject {
         data.flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
-    // MARK: Speed check
-
-    func runSpeedCheck() async {
-        guard speedCheck != .checking else { return }
-        guard isWorking else {
-            speedCheck = .needsSkyMux
-            return
-        }
-        speedCheck = .checking
-        let result = await BoostService.speedCheck(httpPort: helper.ports.http)
-        // Turned off or switched while checking: the numbers would mean nothing.
-        guard speedCheck == .checking else { return }
-        speedCheck = result.map(SpeedCheckState.done) ?? .failed
-    }
-
     // MARK: Finding what is slow
 
     func findCause() async {
@@ -803,5 +784,4 @@ extension AppModel {
     func previewSavedPages() { hasSavedPages = true }
     func previewExpress() { expressServer = boostServer?.url }
     func previewCheckup(_ result: CheckupState) { checkup = result }
-    func previewSpeedCheck(_ result: SpeedCheckState) { speedCheck = result }
 }

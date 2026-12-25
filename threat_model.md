@@ -50,7 +50,7 @@ makes a random one for the run and shows it to nobody, so only the website works
   origin, which only happens with `--allow-edge-tls`).
 - **The relay host's own network** — loopback / RFC1918 / link-local / cloud
   metadata reachable from the relay or client host; protected by `EgressPolicy`.
-- **Operational telemetry** — metrics, carrier state, A/B probe results, and the
+- **Operational telemetry** — metrics, carrier state, and the
   diagnostic event log exposed by the control API.
 
 ## Trust Boundaries
@@ -129,8 +129,7 @@ makes a random one for the run and shows it to nobody, so only the website works
   `skymux-service`.
 - UDP relay for calls: `crates/skymux-relay/src/calls.rs`.
 - SSRF enforcement: `crates/skymux-net/src/egress.rs`, applied by
-  `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`, and by the
-  client's `probe/`.
+  `select_allowed_addr` in the relay's `stream.rs` and `edge.rs`.
 - Control API: `crates/skymux-client/src/control/`.
 - Android link handling: `SetupLink` in `ServerCode.kt`.
 - Dev/sim-only (ignore unless proven reachable): `skymux-eval` GEO simulator,
@@ -361,8 +360,7 @@ with every Express page. The limits bound how often.
 
 ### Elevation of Privilege / SSRF
 
-Every caller-influenced outbound connection from the relay, and every diagnostics
-probe, must pass `EgressPolicy` on all resolved addresses and then dial one of those
+Every caller-influenced outbound connection from the relay must pass `EgressPolicy` on all resolved addresses and then dial one of those
 addresses without resolving again. That ordering is what defeats DNS rebinding. The
 default blind relay allows port 443 only; port 25 always needs an explicit
 opt-in.

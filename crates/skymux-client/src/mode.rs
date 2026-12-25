@@ -1,14 +1,10 @@
 //! The two ways SkyMux carries traffic, behind one set of questions the apps ask.
 
 use crate::direct::{DirectAccelerator, DirectCounters};
-use crate::probe::run_ab_probe_with_policy_and_deadline;
-use crate::probe::{compare_with_direct, ProbeError};
 use serde::Serialize;
-use skymux_core::{AbProbeRun, CarrierPool, DeviceEvent, DiagnosticBundle, PoolMetrics};
-use skymux_net::EgressPolicy;
+use skymux_core::{CarrierPool, DeviceEvent, DiagnosticBundle, PoolMetrics};
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Instant;
 
 /// Where the local proxies listen.
 #[derive(Debug, Clone)]
@@ -88,31 +84,6 @@ impl Mode {
             mode: self.name(),
             bundle,
             direct,
-        }
-    }
-
-    /// Load `url` straight from the network and through `proxies`, turn by turn.
-    pub(crate) async fn speed_test(
-        &self,
-        proxies: &Proxies,
-        url: &str,
-        rounds: usize,
-        policy: &EgressPolicy,
-        deadline: Instant,
-    ) -> Result<AbProbeRun, ProbeError> {
-        let socks = proxies.socks.to_string();
-        let accel = proxies.accel.map(|a| a.to_string());
-        let accel = accel.as_deref();
-        match self {
-            Self::Relay(pool) => {
-                run_ab_probe_with_policy_and_deadline(
-                    pool, &socks, accel, url, rounds, policy, deadline,
-                )
-                .await
-            }
-            Self::Direct(_) => {
-                compare_with_direct(&socks, accel, url, rounds, policy, deadline).await
-            }
         }
     }
 

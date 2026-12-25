@@ -12,7 +12,7 @@ use crate::mode::{Diagnostics, Mode, Proxies, Status};
 use crate::pack_list::Browser;
 use crate::packages::AskRelay;
 use crate::packing::{keep_packed, Packer};
-use crate::probe::ProbeError;
+use crate::page_times::{self, PageTimes};
 use crate::proxy::edge::handle_accel_edge;
 use crate::proxy::express::{
     save_page, ExpressRoute, LocalPages, NextPages, RecentPages, SaveError,
@@ -22,12 +22,12 @@ use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, dialer, most_connections, Protocol, Route};
 use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
-use skymux_core::{AbProbeRun, DeviceEvent, ExtraNetwork};
-use skymux_net::{EgressPolicy, PerIpRateLimiter};
+use skymux_core::{DeviceEvent, ExtraNetwork};
+use skymux_net::PerIpRateLimiter;
 use skymux_proto::packages::MAX_REPLY_BYTES;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::net::{lookup_host, TcpListener};
 use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinSet;
@@ -43,8 +43,6 @@ pub struct Engine {
     traffic: Arc<AppTraffic>,
     direct_sites: Arc<DirectSites>,
     proxies: Proxies,
-    probe_policy: Arc<EgressPolicy>,
-    probe_timeout: Duration,
     pages: LocalPages,
     is_metered: watch::Sender<Option<bool>>,
     shares_learning: watch::Sender<bool>,
@@ -95,7 +93,6 @@ impl Engine {
             AppTraffic::new(relay.clone(), direct.clone()).with_direct_sites(direct_sites.clone())
         };
         let traffic = Arc::new(through());
-        let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         let express_route = match &mode {
             Mode::Relay(pool) => Some(ExpressRoute(pool.clone())),
@@ -178,8 +175,6 @@ impl Engine {
             traffic,
             direct_sites,
             proxies,
-            probe_policy,
-            probe_timeout: cfg.probe_timeout,
             pages,
             is_metered,
             shares_learning,
@@ -211,12 +206,9 @@ impl Engine {
         self.mode.diagnostics().await
     }
 
-    /// Load `url` `rounds` times with and without SkyMux.
-    pub async fn speed_test(&self, url: &str, rounds: usize) -> Result<AbProbeRun, ProbeError> {
-        let deadline = Instant::now() + self.probe_timeout;
-        self.mode
-            .speed_test(&self.proxies, url, rounds, &self.probe_policy, deadline)
-            .await
+    /// Load a small page `rounds` times with and without SkyMux.
+    pub async fn page_times(&self, rounds: u32) -> Result<PageTimes> {
+        page_times::compare(self.proxies.socks, rounds).await
     }
 
     /// Save the page at `address` on this device, or load what changed in the saved copy. The relay
@@ -339,7 +331,6 @@ fn packer(pages: &LocalPages, is_metered: &watch::Sender<Option<bool>>) -> Optio
 
 fn check_limits(cfg: &ClientListenConfig) -> Result<()> {
     let positive = [
-        ("probe_timeout", !cfg.probe_timeout.is_zero()),
         (
             "control_max_concurrent_connections",
             cfg.control_max_concurrent_connections > 0,

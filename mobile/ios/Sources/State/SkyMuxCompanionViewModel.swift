@@ -39,9 +39,6 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var isPairing = false
     @Published public private(set) var serverMessage: String?
 
-    @Published public private(set) var isCheckingSpeed = false
-    @Published public private(set) var speedCheck: SkyMuxSpeedCheck?
-    @Published public private(set) var speedCheckFailed = false
 
     /// `nil` where the engine isn't there to look for causes.
     public let checkup: SkyMuxCheckupModel?
@@ -308,19 +305,6 @@ public final class SkyMuxCompanionViewModel {
 
     private var isServerAway: Bool {
         isEngineRunning && isBoostOn && engine?.healthyCarriers == 0
-    }
-
-    public func checkSpeed() {
-        guard !isCheckingSpeed else { return }
-        isCheckingSpeed = true
-        speedCheckFailed = false
-        speedCheck = nil
-        tunnelController.send(.speedCheck) { [weak self] data in
-            guard let self = self, self.isCheckingSpeed else { return }
-            self.isCheckingSpeed = false
-            self.speedCheck = data.flatMap(SkyMuxSpeedCheck.decode)
-            self.speedCheckFailed = self.speedCheck == nil
-        }
     }
 
     // MARK: - Finding what is slow
@@ -598,9 +582,6 @@ public final class SkyMuxCompanionViewModel {
         pageLoads.reset()
         expressCheckedFor = nil
         offersExpress = false
-        isCheckingSpeed = false
-        speedCheck = nil
-        speedCheckFailed = false
     }
 
     private func updateState() {

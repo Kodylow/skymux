@@ -78,7 +78,6 @@
             android:exported="false" />
         <activity android:name=".screens.ReportActivity" android:exported="false" android:windowSoftInputMode="adjustResize" />
         <activity android:name=".screens.SettingsActivity" android:exported="false" />
-        <activity android:name=".screens.SpeedCheckActivity" android:exported="false" />
 
         <!-- Invisible: turns SkyMux on from the tile or a notification, or opens the app if VPN access is missing. -->
         <activity

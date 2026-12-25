@@ -147,14 +147,6 @@
             app:opensScreen="true" />
 
         <dev.skymux.screens.RowView
-            android:id="@+id/speed_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:icon="@drawable/ic_speed"
-            android:title="@string/speed_check"
-            app:opensScreen="true" />
-
-        <dev.skymux.screens.RowView
             android:id="@+id/record_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

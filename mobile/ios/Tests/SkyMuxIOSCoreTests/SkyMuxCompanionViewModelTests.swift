@@ -348,7 +348,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
 
     func testEveryMessageReachesTheExtensionWhole() {
         let messages: [SkyMuxProviderMessage] = [
-            .status, .diagnostics, .speedCheck, .savedPages, .removePage("https://example.com/a b?c=d"),
+            .status, .diagnostics, .savedPages, .removePage("https://example.com/a b?c=d"),
             .packList, .changePackList("\"remove_packed\""),
             .shareLearning(true), .shareLearning(false),
         ]
@@ -726,35 +726,5 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertTrue(SkyMuxExpress.isOffered(health: Data(#"{"ok":true,"express_pages":true}"#.utf8)))
         XCTAssertFalse(SkyMuxExpress.isOffered(health: Data(#"{"ok":true}"#.utf8)))
         XCTAssertFalse(SkyMuxExpress.isOffered(health: Data("<html>".utf8)))
-    }
-
-    // MARK: - Speed check
-
-    func testSpeedCheckReportsMeasuredTimesAndFailure() throws {
-        try saveServer()
-        tunnel.move(to: .connected)
-        tunnel.answers[.speedCheck] = Data("""
-        {"baseline_direct":{"ok":3,"total":3,"bytes":900,"p50_ms":2100.0},
-         "skymux_socks_e2e":{"ok":3,"total":3,"bytes":900,"p50_ms":1000.0}}
-        """.utf8)
-        model.checkSpeed()
-        XCTAssertEqual(model.speedCheck?.headline, "Pages start 2.1× sooner with SkyMux.")
-
-        tunnel.answers[.speedCheck] = nil
-        model.checkSpeed()
-        XCTAssertNil(model.speedCheck)
-        XCTAssertTrue(model.speedCheckFailed)
-        XCTAssertFalse(model.isCheckingSpeed)
-    }
-
-    func testSpeedCheckClaimsNothingWithoutDataOrAfterAFailedRound() {
-        let good = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 900, p50Ms: 2100)
-        let empty = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 0, p50Ms: 0.5)
-        let partial = SkyMuxSpeedCheck.Sample(ok: 2, total: 3, bytes: 600, p50Ms: 500)
-        for (direct, skymux) in [(good, empty), (good, partial), (empty, good), (partial, good)] {
-            let check = SkyMuxSpeedCheck(baselineDirect: direct, withSkyMux: skymux)
-            XCTAssertEqual(check.headline, "The check couldn't be completed. Try again in a moment.")
-        }
-        XCTAssertEqual(SkyMuxSpeedCheck.timeLabel(empty), "No result")
     }
 }

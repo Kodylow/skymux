@@ -25,7 +25,7 @@ object SkyMuxBridge {
     external fun attachTun(fd: Int, optionsJson: String): Int
     external fun statusJson(): String?
     external fun diagnosticsJson(): String?
-    external fun runAbProbe(targetUrl: String?, rounds: Int): String?
+    external fun pageTimes(rounds: Int): String?
     external fun lastError(): String?
     external fun networkEvent(event: Int)
 

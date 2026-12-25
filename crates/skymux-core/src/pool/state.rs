@@ -22,7 +22,7 @@ use crate::activity::{Activity, Demand};
 use crate::calls::CallLink;
 use crate::carrier::Carrier;
 use crate::config::{ExtraNetwork, PoolConfig};
-use crate::metrics::{AbProbeRun, DiagnosticEvent};
+use crate::metrics::DiagnosticEvent;
 use crate::redaction::scrub_endpoint_identifiers;
 use crate::stream::StreamTable;
 
@@ -115,7 +115,6 @@ pub struct CarrierPool {
     pub(super) activity: Arc<Activity>,
     pub(super) radio: Arc<Radio>,
     pub(super) events: Mutex<VecDeque<DiagnosticEvent>>,
-    pub(super) ab_probes: Mutex<VecDeque<AbProbeRun>>,
 }
 
 pub(super) fn random_session() -> Result<[u8; 16]> {

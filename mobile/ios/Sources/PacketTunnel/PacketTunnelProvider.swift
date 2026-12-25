@@ -100,7 +100,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         if case .shareLearning = message {
             queue = sharingQueue
         } else {
-            // A speed check takes many seconds, so it must not hold up status answers.
             queue = messageQueue
         }
         queue.async {
@@ -108,7 +107,6 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             switch message {
             case .status: answer = Self.takeString(skymux_status_json())
             case .diagnostics: answer = Self.takeString(skymux_diagnostics_json())
-            case .speedCheck: answer = Self.takeString(skymux_run_ab_probe(nil, 3))
             case .savedPages: answer = Self.savedPages()
             case .removePage(let url):
                 _ = skymux_remove_saved_page(Self.savedPagesDir, url)

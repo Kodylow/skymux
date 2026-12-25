@@ -27,15 +27,11 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When the Android app is open and SkyMux is on without Boost.** About twice a minute, SkyMux loads an empty page from Google to check that pages load. Google sees your IP address.
 
-**When the Android app is on with Boost and the screen is on.** Every 10 minutes, SkyMux asks one of seven well-known websites, such as Wikipedia or the BBC, for the headers of its front page, with and without Boost. That shows how much time Boost saves. The website sees your IP address and the relay's, and nothing else about you.
-
 **When you use the browser in the Android app.** The sites you open see what any browser shows them, including cookies while the browser is open. Words you type that aren't an address go to DuckDuckGo as a search. While you read, the browser may load the next page of the same site before you tap it, so that site sees a visit you didn't make. You can turn this off in the browser's menu. Android System WebView may check addresses with Google Safe Browsing. If you have SkyMux load a page or search later because you were offline, the relay loads it in the same way as an Express page, without your cookies, and can read it. We receive none of the rest, apart from what a relay handles when Boost is on.
-
-**When you run a speed check.** SkyMux loads a small test page from Cloudflare, which sees your IP address or the relay's.
 
 **When you look for the cause of slow internet.** SkyMux exchanges small packets with your router, Cloudflare and Google, downloads and uploads test data at Cloudflare, and looks up and connects to 16 well-known websites. Each of them sees your IP address, or the relay's while SkyMux tries Boost. The result stays on your device, unless you agree to help make SkyMux faster.
 
-**When you test your phone in the Android app.** SkyMux looks for the cause of slow internet as described above. Then your browser and the app load empty pages from Google, and exchange a small packet with it as a call would. The app also loads the speed check's page from Cloudflare. Google and Cloudflare see your IP address or the relay's. The report stays on your device until you copy it. It names your phone model and Android version, but no websites, addresses or network names.
+**When you test your phone in the Android app.** SkyMux looks for the cause of slow internet as described above. Then your browser and the app load empty pages from Google, and exchange a small packet with it as a call would. The app also loads a small page from Cloudflare. Google and Cloudflare see your IP address or the relay's. The report stays on your device until you copy it. It names your phone model and Android version, but no websites, addresses or network names.
 
 **When you turn on faster website lookup.** Without Boost, SkyMux then asks Cloudflare for the addresses of most sites you open, so Cloudflare sees their names and your IP address. It is off until you turn it on.
 

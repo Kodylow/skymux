@@ -18,8 +18,8 @@ pub mod pac;
 mod pack_list;
 mod packages;
 mod packing;
+mod page_times;
 mod ping;
-pub mod probe;
 mod proxy;
 pub mod radio_info;
 pub mod recorder;
@@ -30,8 +30,6 @@ pub use app_traffic::{AppTraffic, Call};
 pub use config::{
     ClientListenConfig, DEFAULT_CONTROL_HEADER_TIMEOUT, DEFAULT_CONTROL_MAX_CONCURRENT_CONNS,
     DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS, DEFAULT_CONTROL_RATE_LIMIT_WINDOW,
-    DEFAULT_PROBE_TIMEOUT, DEFAULT_PROBE_URL, MAX_PROBE_REDIRECTS, MAX_PROBE_RESPONSE_BYTES,
-    MAX_PROBE_ROUNDS,
 };
 pub use direct_sites::{site_of, DirectSites};
 pub use engine::Engine;
@@ -42,12 +40,7 @@ pub use pack_list::{
 };
 pub use packages::{Installed, PipRequest, Prepared, Registries, RUN_HEADER};
 pub use packing::{change_pack_list, pack_once, wants_packing, PackReport};
-pub use probe::{
-    build_pinned_edge_url, compare_with_direct, parse_probe_url, probe_http_via_edge_pinned,
-    probe_http_via_socks_with_policy, resolve_and_validate_probe_target,
-    resolve_and_validate_probe_target_with_deadline, run_ab_probe, run_ab_probe_with_policy,
-    run_ab_probe_with_policy_and_deadline, validate_egress_addrs, ParsedProbeUrl, ProbeError,
-};
+pub use page_times::PageTimes;
 pub use proxy::express::{is_page_saved, SaveError};
 pub use saved::{PageCopy, PageKind, SavedPage, SavedPages};
 pub use skymux_core::CallFlow;

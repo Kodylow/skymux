@@ -1,7 +1,5 @@
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 
-use crate::metrics::AbProbeModeStats;
-
 fn starts_with_url_scheme(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
     [
@@ -19,7 +17,7 @@ fn starts_with_url_scheme(s: &str) -> bool {
 }
 
 /// Scrub hostnames, IP addresses, socket endpoints, and URLs from free-form diagnostic
-/// strings (`DiagnosticEvent::detail`, `AbProbeModeStats::last_error`, etc.) so operational
+/// strings (such as `DiagnosticEvent::detail`) so operational
 /// errors do not leak internal host or relay endpoint identifiers.
 pub fn scrub_endpoint_identifiers(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -156,11 +154,6 @@ fn is_hostname(s: &str) -> bool {
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     })
-}
-
-pub(crate) fn scrub_probe_mode_stats(mut stats: AbProbeModeStats) -> AbProbeModeStats {
-    stats.last_error = stats.last_error.map(|err| scrub_endpoint_identifiers(&err));
-    stats
 }
 
 #[cfg(test)]

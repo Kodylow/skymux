@@ -72,22 +72,19 @@ char *skymux_status_json(void);
 
 /**
  * Returns a newly allocated UTF-8 JSON string containing the redacted
- * Flight Recorder DiagnosticBundle (metrics + A/B probe history + events),
+ * Flight Recorder DiagnosticBundle (metrics + events),
  * or NULL if the daemon is not running. Free with skymux_free_string().
  */
 char *skymux_diagnostics_json(void);
 
 /**
- * Run an interleaved Direct vs SkyMux SOCKS5 vs optional 1-RTT Edge A/B probe
- * directly in-process without opening a local control HTTP server.
+ * Loads a small page `rounds` times (1 to 5) with and without SkyMux, in turns.
  *
- * target_url: optional UTF-8 URL (pass NULL or "" for default probe target).
- * rounds: number of interleaved rounds (pass 0 to default to 3).
- *
- * Returns a newly allocated UTF-8 JSON string containing AbProbeRun, or NULL
- * on failure (call skymux_last_error() for details). Free with skymux_free_string().
+ * Returns the middle times as newly allocated JSON, {"without_ms":2100.0,"with_ms":1000.0},
+ * or NULL if SkyMux is not running or a load failed (call skymux_last_error() for details).
+ * Takes up to 30 seconds. Free with skymux_free_string().
  */
-char *skymux_run_ab_probe(const char *target_url, uint32_t rounds);
+char *skymux_page_times(uint32_t rounds);
 
 /**
  * Returns the last error message (UTF-8), or NULL if none. Free with skymux_free_string().
@@ -385,7 +382,7 @@ void skymux_stop(void);
 
 /**
  * Free a string returned by skymux_status_json(), skymux_diagnostics_json(),
- * skymux_run_ab_probe(), skymux_saved_pages_json(), skymux_saved_page_json(),
+ * skymux_page_times(), skymux_saved_pages_json(), skymux_saved_page_json(),
  * skymux_pack_json(), skymux_pack(), skymux_record_wifi(), skymux_fix(),
  * or skymux_last_error().
  */
