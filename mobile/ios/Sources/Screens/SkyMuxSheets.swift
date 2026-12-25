@@ -29,7 +29,7 @@ struct SkyMuxServerSheet: View {
 
     var body: some View {
         SkyMuxSheet(title: "Connect your server", onClose: { model.isConnectingServer = false }) {
-            Text("Boost sends this iPhone's web traffic through the server you enter. Only use one you trust.")
+            Text("Boost sends this iPhone's web traffic through the server you enter, except to sites that are closer to you. Only use one you trust.")
 
             field("Server address") {
                 TextField("relay.example.com", text: $model.serverHost)
@@ -265,6 +265,7 @@ private struct SkyMuxDataNote: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Without Boost, SkyMux connects straight to each site and sends us nothing about your browsing.")
             Text("With Boost, your server can see which sites you connect to, but not what is on secure pages, unless you open one in Express.")
+            Text("Sites closer to you than your server open directly. They see your own internet address, and the Wi‑Fi can see which sites you open, as without SkyMux.")
             SkyMuxPrivacyLink()
         }
         .font(.subheadline)

@@ -31,7 +31,7 @@ SkyMux runs a small proxy on your device and keeps several encrypted connections
 
 ### When the connection is gone for longer
 
-Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open for 15 minutes. When many people are gone at once and the relay runs out of room, it lets go of some after the first minute.
+Satellites leave gaps, laptops sleep and Wi-Fi drops out. SkyMux and the relay keep what was open through the relay for 15 minutes. When many people are gone at once and the relay runs out of room, it lets go of some after the first minute.
 
 - **A download** continues where it stopped. Web servers give up on one in which nothing moves, some after a minute, so the relay keeps reading a little of it and saves that for you. Of 21 public download sites, 10 still had the download after 5 silent minutes, and all 21 when it was read that slowly (HTTP/1.1, from a GitHub machine, 2026-12-24). After 15 minutes it was 2 of 20 and 16 of 21. With HTTP/2, which browsers use for most sites, the browser itself limits how far ahead a site may send, so the site may still give up. The [browser extension](read-ahead.md#finish-downloads) covers those. The relay also can't do this for a website that it reaches through another relay.
 - **An upload** continues if the site is still waiting. Many servers wait only a minute. Nothing can keep them waiting longer, because there is nothing new to send them.
@@ -43,15 +43,28 @@ There are two kinds of relay connection:
 - **WebSocket** (`wss://`), signed in with a token. It looks like ordinary HTTPS on port 443 and works behind any web host.
 - **mTLS**, signed in with certificates you generate. It needs a server where you control the port.
 
-**A relay in several places.** Every trip goes through the relay, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
+**A relay in several places.** Except for [sites closer than the relay](#sites-closer-than-the-relay), every trip goes through it, so a far one makes good connections slower. [Several relays](../deploy/README.md#several-places) work together. Your device measures the round trip to each and uses the nearest. It measures again when the network changes, when no relay answers, and every ten minutes while in use, because a plane changes the place where its signal comes to the ground. When a website is more than 30 ms from that relay, the relay asks the others to connect too, and the first to reach the website carries the connection.
+
+### Sites closer than the relay
+
+A relay in another region can only make a nearby site slower. So SkyMux opens such a site directly, by default and on every device: when a direct connection opens in less than 0.9 of the time that a trip to the relay and back takes, no answer from the relay could have come sooner.
+
+- **How it finds out:** the first time you open a site, SkyMux connects both ways at once, sends the start of encryption over both, and drops the slower way. So the test costs a far site no time. For the next five minutes it goes the same way without asking again. A change of network or relay starts over.
+- **When it doesn't look:** when the relay is more than 150 ms away, as over most satellites, during a call, while it [uses two networks](two-networks.md), and for anything but port 443. A name that leads to a private address is never opened this way.
+- **When the direct way fails:** if the Wi-Fi refuses, blocks or swallows the connection before the site has answered, SkyMux moves it to the relay, and the app doesn't notice. If a filter answers in the site's name with a certificate of its own, your browser shows a warning, as it would without SkyMux. Load the page again: SkyMux then uses the relay.
+- **What it gives up:** a direct connection gets none of the relay's help. It doesn't continue after a gap, and it ends when you change network, so that apps connect again.
+
+**What this shows to others.** These sites see your own internet address instead of the relay's. The Wi-Fi's owner, and whoever answers its address lookups, can see which sites you open. Because SkyMux has to try a site to find out how near it is, that covers most sites you open while the relay is within 150 ms, also those that then go through the relay. Without SkyMux they see the same. Encryption stays as it is.
+
+**To turn it off,** so that secure sites see the relay's address and the Wi-Fi sees only the relay, start with `skymux connect --always-relay`, or turn on **Use Boost for nearby sites too** in Android's settings. On Android, sites still open directly while the relay can't be reached. The Mac and iPhone apps have no such setting yet.
 
 ### Sites that turn the relay away
 
 Some sites refuse or test visitors who come from a data centre, which is where a relay runs. SkyMux doesn't hide that it is a relay and doesn't answer such tests for you. Instead you can open a site without the relay: in the menu of the Android browser, under "Sites without Boost" in Android's settings, or with `skymux connect --without-relay example.com`. The choice covers the site and its subdomains, in every app that SkyMux carries.
 
-That site then sees your own address, and the Wi-Fi's owner sees its name, as without SkyMux. It gets none of the relay's speed. Other sites that the page loads things from still go through the relay, so a test that another site runs may go on failing. Express pages, saved pages and the edge proxy always use the relay.
+That site then sees your own address, and the Wi-Fi's owner sees its name, as without SkyMux. It gets none of the relay's speed. Other sites that the page loads things from still go through the relay, unless they are [closer than it](#sites-closer-than-the-relay), so a test that another site runs may go on failing. Express pages, saved pages and the edge proxy always use the relay.
 
-SkyMux never adds a site by itself. The Mac and iPhone apps have no such list yet.
+SkyMux never adds a site to this list by itself. The Mac and iPhone apps have no such list yet.
 
 ## Direct Mode
 
@@ -64,7 +77,7 @@ Apps that obey Android's proxy setting use the proxy above. SkyMux carries the r
 | Traffic | What SkyMux does |
 | --- | --- |
 | Address lookups | Answers them on the phone with a placeholder address, which saves a round trip. The relay, or Direct Mode, looks up the real address. |
-| HTTPS | Sends it through the relay, or through Direct Mode without one. If no relay connection is ready within 2 seconds, it connects directly. |
+| HTTPS | Sends it through the relay, or directly to [sites closer than that](#sites-closer-than-the-relay). Without a relay it uses Direct Mode. If no relay connection is ready within 2 seconds, it connects directly. |
 | Other TCP ports, such as mail | Connects directly, because relays accept only port 443 by default. |
 | QUIC (HTTP/3) | With a relay, refuses it, so the app switches to HTTPS over TCP, which the relay can carry. In Direct Mode it goes straight out. |
 | Calls and other UDP | Sends it straight out, or through a relay that [carries calls](calls.md) if the network lets the call through by itself too. During a call, everything else leaves room for it in both directions. |
@@ -76,7 +89,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 - Website encryption runs from your browser to the site. The relay passes the encrypted data along and does not decrypt it.
 - With relays in several places, the ones that are asked to reach a site see its name too. All of them share their keys, so run all of them yourself.
-- The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them.
+- The relay does see each site's name and port, the timing and the amount of data. With default settings it does not log them. Of a [site closer than the relay](#sites-closer-than-the-relay) it sees the name when SkyMux tests the way there, and not what follows.
 - By default it connects only to port 443 on public addresses. It refuses private networks, loopback and cloud metadata addresses.
 
 **Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
