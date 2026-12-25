@@ -185,6 +185,7 @@ async fn load(
         addresses: next.clone(),
         picture_key: reader.picture_key,
         done,
+        count: 0,
         text: Vec::new(),
     });
     let Ok(mut writer) = PageWriter::new(output, KnownPieces::of(&known)) else {

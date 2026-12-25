@@ -169,6 +169,8 @@ pub(super) struct AheadPages {
     pub(super) picture_key: [u8; 16],
     /// Gets each page that is here whole, with its place in `addresses`.
     pub(super) done: mpsc::UnboundedSender<(usize, Vec<StoredPiece>)>,
+    /// How many went there.
+    pub(super) count: usize,
     /// The next one so far.
     pub(super) text: Vec<StoredPiece>,
 }
@@ -330,8 +332,10 @@ impl<'a> PageWriter<'a> {
                     let Output::Ahead(pages) = &mut self.output else {
                         bail!("several pages where one was wanted");
                     };
-                    // The cap is for one page.
-                    self.size = 0;
+                    pages.count += 1;
+                    if pages.count > pages.addresses.len() {
+                        bail!("more pages than were wanted");
+                    }
                     // Fails only if nobody wants them any more, which ends this too.
                     let _ = pages.done.send((place, std::mem::take(&mut pages.text)));
                     continue;
