@@ -162,6 +162,8 @@ downloads are not faster there.
   simulated satellite links the first text of a heavy page appeared after 1.5 s instead of 3.4 s, and
   after 2.5 s instead of 28 s at 0.36 Mbps. The whole page can finish one to three seconds later. You can
   turn it off in the extension.
+  The browser in the Android app does it too, with a switch in its menu. That needs Android System
+  WebView 146 or newer, which Google Play installs by itself on most phones.
 - **The first reply of a page arrives sooner after a pause.** Its last part no longer waits on one
   connection while the others have nothing to do. On two simulated satellite links with a round trip
   of about 600 ms, a page's HTML took 0.67 s instead of 0.87 s when no packet was lost.
