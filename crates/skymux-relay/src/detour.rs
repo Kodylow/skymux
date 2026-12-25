@@ -423,7 +423,9 @@ mod tests {
             .await
             .expect("the sister relay never accepted a connection");
         let config = RelayConfig::default();
-        let session = crate::session::Membership::private(&config).session.clone();
+        let session = crate::session::Membership::private(&Default::default(), None, &config)
+            .session
+            .clone();
         let Opened::New(stream) = session.open(1, 1 << 20, Purpose::Ordinary, &config) else {
             panic!("a new session refused a stream");
         };
