@@ -14,7 +14,7 @@ pub use abi::{
     skymux_pack_json, skymux_pack_stop, skymux_page_times, skymux_record_step, skymux_record_stop,
     skymux_record_wifi, skymux_remove_saved_page, skymux_save_page, skymux_saved_page_json,
     skymux_saved_pages_json, skymux_set_direct_sites, skymux_set_metered, skymux_share_learning,
-    skymux_start, skymux_status_json, skymux_stop, skymux_use_fast_names,
+    skymux_start, skymux_status_json, skymux_stop, skymux_use_dns_servers, skymux_use_fast_names,
 };
 
 #[cfg(test)]
@@ -130,6 +130,12 @@ mod tests {
         skymux_load_next_pages(1);
         skymux_share_learning(1);
         assert_eq!(unsafe { skymux_start(std::ptr::null()) }, -1);
+        assert_eq!(unsafe { skymux_use_dns_servers(std::ptr::null()) }, -1);
+        assert_eq!(
+            unsafe { skymux_use_dns_servers(c"[\"fd00::1\"]".as_ptr()) },
+            0
+        );
+        assert_eq!(unsafe { skymux_use_dns_servers(c"router".as_ptr()) }, -3);
         unsafe { skymux_free_string(std::ptr::null_mut()) };
         let times = skymux_page_times(3);
         assert!(times.is_null());

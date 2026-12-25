@@ -15,7 +15,7 @@ use smoltcp::time::Instant as SmolInstant;
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr, IpProtocol, Ipv4Packet, UdpPacket};
 use std::future::{poll_fn, Future};
 use std::io::{Error, ErrorKind};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixDatagram;
 use std::sync::atomic::{AtomicU16, Ordering};
@@ -229,7 +229,7 @@ fn traffic(relay: Option<Arc<CarrierPool>>, sites: Arc<DirectSites>) -> Arc<AppT
 /// Start the engine on one end of a socket pair and return the other.
 fn start_tun(
     relay: Option<Arc<CarrierPool>>,
-    dns: Vec<IpAddr>,
+    dns: Vec<SocketAddr>,
     names: Names,
     sites: Arc<DirectSites>,
 ) -> (Tun, UnixDatagram) {
@@ -431,7 +431,7 @@ fn datagram(to: SocketAddrV4, data: &[u8]) -> Vec<u8> {
 /// An interface for UDP packets written by hand.
 pub struct RawPhone {
     link: tokio::net::UnixDatagram,
-    _tun: Tun,
+    pub tun: Tun,
 }
 
 #[derive(Debug, PartialEq)]
@@ -441,10 +441,10 @@ pub enum Answer {
 }
 
 impl RawPhone {
-    pub fn start(relay: Option<Arc<CarrierPool>>, dns: Vec<IpAddr>) -> Self {
+    pub fn start(relay: Option<Arc<CarrierPool>>, dns: Vec<SocketAddr>) -> Self {
         let (tun, link) = start_tun(relay, dns, Names::default(), Arc::new(DirectSites::none()));
         let link = tokio::net::UnixDatagram::from_std(link).unwrap();
-        Self { link, _tun: tun }
+        Self { link, tun }
     }
 
     /// Send a datagram and wait for what comes back to the same app from the same place.

@@ -430,6 +430,27 @@ pub extern "C" fn skymux_load_next_pages(on: i32) {
     });
 }
 
+/// Tell the engine which DNS servers the network has now. Returns 0 on success, -1 for a missing or
+/// unreadable argument and -3 for anything but a list of addresses.
+///
+/// # Safety
+/// `servers_json` must be null or point to a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_use_dns_servers(servers_json: *const c_char) -> i32 {
+    ffi_guard("skymux_use_dns_servers", -99, || {
+        let Some(servers) = read_arg("servers_json", servers_json) else {
+            return -1;
+        };
+        match runtime::use_dns_servers(servers) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(e.to_string());
+                -3
+            }
+        }
+    })
+}
+
 /// Start or stop looking websites up at Cloudflare while there is no relay. Off after every start.
 /// Returns without blocking, and does nothing when the engine is stopped.
 #[no_mangle]
