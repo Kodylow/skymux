@@ -88,6 +88,7 @@ class MainActivity : Page() {
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
+        onTap(R.id.flight_day_row) { open(FlightDayActivity::class.java) }
         onTap(R.id.fix_row) { open(FixActivity::class.java) }
         onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
@@ -217,7 +218,7 @@ class MainActivity : Page() {
             SystemClock.elapsedRealtime(),
             HomeInputs(
                 service = service,
-                internet = currentInternet(),
+                internet = Internet.now(getSystemService(ConnectivityManager::class.java)),
                 boost = boost,
                 engine = engine,
                 pages = checkPages(service, boostAnswers = boost && (engine?.healthy ?: 0) > 0),
@@ -340,17 +341,6 @@ class MainActivity : Page() {
         // SkyMux's own traffic skips the VPN, so this changes when the Wi-Fi does.
         val network = getSystemService(ConnectivityManager::class.java).activeNetwork
         return pageCheck.update(SystemClock.elapsedRealtime(), network)
-    }
-
-    private fun currentInternet(): Internet {
-        val cm = getSystemService(ConnectivityManager::class.java)
-        // SkyMux's own traffic skips the VPN, so this is the Wi-Fi underneath it.
-        val caps = cm.getNetworkCapabilities(cm.activeNetwork)
-        return when {
-            caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) -> Internet.NONE
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) -> Internet.NEEDS_SIGN_IN
-            else -> Internet.WORKING
-        }
     }
 
     private fun showPlace() {

@@ -2,11 +2,9 @@ package dev.skymux.screens
 
 import android.Manifest
 import android.app.AlertDialog
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
-import android.provider.Settings
 import android.text.InputType
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -216,14 +214,6 @@ class SettingsActivity : Page() {
         val blocked = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         findViewById<View>(R.id.notifications_blocked).show(blocked && FlightMemory.mode(this) == FlightMode.ASK)
-    }
-
-    private fun allowNotifications() {
-        // Android stops showing its own prompt after a refusal, so fall back to its settings page.
-        if (FlightAssist.askForNotifications(this)) return
-        startActivity(
-            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
-        )
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) =

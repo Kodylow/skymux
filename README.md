@@ -40,6 +40,8 @@ Needs Android 10 or newer.
 
 **Browse** in the app opens a small browser that [loads the next page while you read](docs/read-ahead.md#on-android).
 
+Before a trip, tap **Get ready to fly**. It says what Wi-Fi your airline offers, tests SkyMux and packs pages to read offline.
+
 ### Mac
 
 Needs macOS 13 or newer on Apple silicon.

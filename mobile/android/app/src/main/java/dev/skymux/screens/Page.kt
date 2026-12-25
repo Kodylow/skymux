@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.View
 import android.view.WindowInsets
 import android.widget.Switch
@@ -15,6 +16,7 @@ import android.widget.TextView
 import android.widget.Toast
 import dev.skymux.R
 import dev.skymux.background.Components
+import dev.skymux.background.FlightAssist
 import dev.skymux.engine.SkyMuxBridge
 import dev.skymux.engine.VpnState
 import dev.skymux.state.AppPrefs
@@ -127,6 +129,14 @@ abstract class Page : Activity() {
                 onChosen()
             }
             .show()
+    }
+
+    protected fun allowNotifications() {
+        // Android stops showing its own prompt after a refusal, so fall back to its settings page.
+        if (FlightAssist.askForNotifications(this)) return
+        startActivity(
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName),
+        )
     }
 
     protected fun turnOnBoostLabel(): Int =

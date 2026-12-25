@@ -159,6 +159,14 @@ SkyMux packs about every three hours. It skips connections with a delay of 350 m
 
 Packed pages have their own limit of 100 pages and about 50 MB. When it is reached, pages that nothing links to any more go first. Packing never removes a page that you saved yourself. A packed page that you remove does not come back, so your device remembers its address until you turn packing off.
 
+### Get ready to fly, on Android
+
+**Get ready to fly** in the Android app brings this together for one flight:
+
+- **What Wi-Fi to expect** comes from a list inside the app, so your flight is looked up on your phone and sent nowhere. Each airline in the list has a link to its source and the month it was checked. The list says what the airline offers in general, not what your plane has. After six months without a new check, the screen warns that it may be out of date.
+- **The test** turns SkyMux on, loads a page through it and turns it off again if it was off before. It shows that SkyMux works on this phone and this connection. It can't show how the Wi-Fi on the plane will behave.
+- **Your flight stays on the phone** until you clear the field, so that you can come back to it.
+
 ## Read ahead
 
 An optional [extension for Chrome and Edge](read-ahead.md), and the browser inside the Android app, load the page you are likely to open next while you read. The browser loads it through SkyMux with its encryption intact, so the relay learns the same as for any visit: the site's name and the amount of data.

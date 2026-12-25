@@ -5,6 +5,15 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Added
+
+- **Get ready to fly, on Android.** Type your flight or airline and SkyMux says what Wi-Fi to expect,
+  with a link to the source. The same screen tests SkyMux on your phone, packs pages to read offline
+  and shows whether your pass is still good. It knows 37 airlines, and says so when it doesn't know
+  yours.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
