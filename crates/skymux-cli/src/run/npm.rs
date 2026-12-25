@@ -25,10 +25,32 @@ const INSTALL: [&str; 13] = [
 ];
 /// Options that leave alone which versions npm picks. With any other, npm runs as always.
 const HARMLESS: [&str; 26] = [
-    "-D", "-E", "-O", "-P", "-S", "-d", "-dd", "-f", "-q", "-s", "--force", "--ignore-scripts",
-    "--legacy-peer-deps", "--loglevel", "--no-audit", "--no-fund", "--no-progress", "--no-save",
-    "--quiet", "--save", "--save-dev", "--save-exact", "--save-optional", "--save-prod",
-    "--silent", "--verbose",
+    "-D",
+    "-E",
+    "-O",
+    "-P",
+    "-S",
+    "-d",
+    "-dd",
+    "-f",
+    "-q",
+    "-s",
+    "--force",
+    "--ignore-scripts",
+    "--legacy-peer-deps",
+    "--loglevel",
+    "--no-audit",
+    "--no-fund",
+    "--no-progress",
+    "--no-save",
+    "--quiet",
+    "--save",
+    "--save-dev",
+    "--save-exact",
+    "--save-optional",
+    "--save-prod",
+    "--silent",
+    "--verbose",
 ];
 /// npm asks for this many packages at once. Its own limit of 15 makes many short waits long ones.
 const AT_ONCE: &str = "48";
@@ -132,8 +154,14 @@ async fn read_config(npm: &OsStr) -> Result<Config> {
     let all: Map<String, Value> = serde_json::from_slice(&output.stdout)?;
     let text = |name: &str| all.get(name).and_then(Value::as_str).unwrap_or("");
     let registry = text("registry").trim_end_matches('/');
-    ensure!(registry == REGISTRY.trim_end_matches('/'), "npm uses another registry");
-    ensure!(matches!(text("tag"), "" | "latest"), "npm is set to another tag");
+    ensure!(
+        registry == REGISTRY.trim_end_matches('/'),
+        "npm uses another registry"
+    );
+    ensure!(
+        matches!(text("tag"), "" | "latest"),
+        "npm is set to another tag"
+    );
     for name in ["before", "min-release-age"] {
         let is_unset = all.get(name).is_none_or(Value::is_null);
         ensure!(is_unset, "npm is set to leave out new releases");
@@ -143,15 +171,18 @@ async fn read_config(npm: &OsStr) -> Result<Config> {
     let node = agent.filter_map(|word| word.strip_prefix("node/")).next();
     let scopes = all.keys().filter_map(|key| key.strip_suffix(":registry"));
     Ok(Config {
-        node: node.context("npm doesn't say which Node.js it runs on")?.to_string(),
+        node: node
+            .context("npm doesn't say which Node.js it runs on")?
+            .to_string(),
         other_scopes: scopes.map(str::to_string).collect(),
     })
 }
 
 /// Where npm installs to: the nearest folder that looks like a project.
 fn project_folder(here: &Path) -> Option<PathBuf> {
-    let is_project =
-        |folder: &&Path| folder.join("package.json").exists() || folder.join("node_modules").exists();
+    let is_project = |folder: &&Path| {
+        folder.join("package.json").exists() || folder.join("node_modules").exists()
+    };
     here.ancestors().find(is_project).map(Path::to_path_buf)
 }
 
@@ -209,7 +240,9 @@ fn read_package(typed: &str) -> Option<Need> {
         && !name.starts_with('.')
         && !name.contains([':', '\\'])
         && (range.starts_with("npm:") || !range.contains(['/', ':']))
-        && ![".tgz", ".tar", ".tar.gz"].iter().any(|end| name.ends_with(end));
+        && ![".tgz", ".tar", ".tar.gz"]
+            .iter()
+            .any(|end| name.ends_with(end));
     is_name.then(|| Need {
         name: name.to_string(),
         range: range.to_string(),
@@ -221,13 +254,25 @@ fn what_is_needed(
     project: Option<&Path>,
     config: &Config,
 ) -> Result<PackagesRequest> {
-    let mut wanted: BTreeSet<Need> = options.packages.iter().copied().filter_map(read_package).collect();
+    let mut wanted: BTreeSet<Need> = options
+        .packages
+        .iter()
+        .copied()
+        .filter_map(read_package)
+        .collect();
     let mut if_needed = BTreeSet::new();
     if let Some(project) = project {
         let manifest = read_json::<Manifest>(&project.join("package.json"))?.unwrap_or_default();
-        ensure!(manifest.workspaces.is_null(), "it can't read workspaces yet");
+        ensure!(
+            manifest.workspaces.is_null(),
+            "it can't read workspaces yet"
+        );
         ensure!(manifest.overrides.is_null(), "it can't read overrides yet");
-        let locks = ["npm-shrinkwrap.json", "package-lock.json", "node_modules/.package-lock.json"];
+        let locks = [
+            "npm-shrinkwrap.json",
+            "package-lock.json",
+            "node_modules/.package-lock.json",
+        ];
         let mut lock = None;
         for file in locks {
             if lock.is_none() {
@@ -264,7 +309,10 @@ async fn ask(proxy: &str, request: &PackagesRequest) -> Result<Prepared> {
     stream.write_all(head.as_bytes()).await?;
     stream.write_all(&body).await?;
     let mut answer = Vec::new();
-    stream.take(MAX_ANSWER_BYTES).read_to_end(&mut answer).await?;
+    stream
+        .take(MAX_ANSWER_BYTES)
+        .read_to_end(&mut answer)
+        .await?;
     let head = Head::parse(&answer).context("SkyMux didn't answer")?;
     let body = &answer[head.body_start()..];
     match head.status() {
@@ -299,8 +347,18 @@ mod tests {
             assert_eq!(read_package(typed), Some(need(name, range)), "{typed}");
         }
         for typed in [
-            ".", "", "./a", "/a", "a/b", "@a", "a.tgz", "https://a.example/b", "git@a.example:b/c",
-            "a@https://b.example/c", "a@file:../a", "github:a/b",
+            ".",
+            "",
+            "./a",
+            "/a",
+            "a/b",
+            "@a",
+            "a.tgz",
+            "https://a.example/b",
+            "git@a.example:b/c",
+            "a@https://b.example/c",
+            "a@file:../a",
+            "github:a/b",
         ] {
             assert_eq!(read_package(typed), None, "{typed}");
         }
@@ -309,8 +367,15 @@ mod tests {
     #[test]
     fn an_option_that_could_change_the_choice_is_refused() {
         let options = read_options(&["-D", "i", "a", "--loglevel=silent", "b@1", "-g"]).unwrap();
-        assert_eq!((options.is_global, options.packages), (true, vec!["a", "b@1"]));
-        for args in [&["i", "--before=2024-01-01"][..], &["i", "--loglevel", "error"], &["i", "-w", "a"]] {
+        assert_eq!(
+            (options.is_global, options.packages),
+            (true, vec!["a", "b@1"])
+        );
+        for args in [
+            &["i", "--before=2024-01-01"][..],
+            &["i", "--loglevel", "error"],
+            &["i", "-w", "a"],
+        ] {
             assert!(read_options(args).is_err(), "{args:?}");
         }
     }
@@ -327,14 +392,23 @@ mod tests {
         let options = read_options(&["install", "@work/tool", "new@2"]).unwrap();
         let read = || what_is_needed(&options, Some(&folder), &config);
 
-        write("package.json", r#"{"dependencies": {"a": "^1", "@work/b": "1"}, "devDependencies": {"c": "~2"}}"#);
+        write(
+            "package.json",
+            r#"{"dependencies": {"a": "^1", "@work/b": "1"}, "devDependencies": {"c": "~2"}}"#,
+        );
         let request = read().unwrap();
-        assert_eq!(request.wanted, [need("a", "^1"), need("c", "~2"), need("new", "2")]);
+        assert_eq!(
+            request.wanted,
+            [need("a", "^1"), need("c", "~2"), need("new", "2")]
+        );
         assert_eq!(request.if_needed, []);
 
-        write("package-lock.json", r#"{"packages": {
+        write(
+            "package-lock.json",
+            r#"{"packages": {
             "": {"dependencies": {"a": "^1", "@work/b": "1"}},
-            "node_modules/a": {"dependencies": {"d": "3"}, "peerDependencies": {"@work/e": "1"}}}}"#);
+            "node_modules/a": {"dependencies": {"d": "3"}, "peerDependencies": {"@work/e": "1"}}}}"#,
+        );
         let request = read().unwrap();
         assert_eq!(request.wanted, [need("c", "~2"), need("new", "2")]);
         assert_eq!(request.if_needed, [need("a", "^1"), need("d", "3")]);

@@ -53,7 +53,10 @@ pub(super) fn read_reply(reply: PackagesReply) -> Result<Vec<PackageVersions>> {
     let releases: usize = found.iter().map(|p| p.versions.len()).sum();
     ensure!(releases <= MAX_RELEASES, "that is too many packages");
     let is_fine = |p: &PackageVersions| is_name(&p.name) && p.versions.iter().all(|v| is_part(v));
-    ensure!(found.iter().all(is_fine), "the SkyMux server sent a wrong name");
+    ensure!(
+        found.iter().all(is_fine),
+        "the SkyMux server sent a wrong name"
+    );
     Ok(found)
 }
 
@@ -126,12 +129,21 @@ async fn gather(
     all: &mut HashMap<String, Package>,
 ) -> Result<()> {
     let take = |path: &str, answer: super::origin::Answer| {
-        ensure!(answer.status == 200, "the registry answered {}", answer.status);
-        let tags = path.strip_prefix(TAGS).and_then(|p| p.strip_suffix(TAGS_END));
+        ensure!(
+            answer.status == 200,
+            "the registry answered {}",
+            answer.status
+        );
+        let tags = path
+            .strip_prefix(TAGS)
+            .and_then(|p| p.strip_suffix(TAGS_END));
         if let Some(name) = tags {
-            all.entry(name.to_string()).or_default().tags.extend(
-                serde_json::from_slice::<BTreeMap<String, String>>(&answer.body)?,
-            );
+            all.entry(name.to_string())
+                .or_default()
+                .tags
+                .extend(serde_json::from_slice::<BTreeMap<String, String>>(
+                    &answer.body,
+                )?);
             return Ok(());
         }
         let text = String::from_utf8(answer.body)?;
@@ -144,10 +156,16 @@ async fn gather(
         );
         let package = all.entry(release.name).or_default();
         if is_latest {
-            package.tags.insert(asked.to_string(), release.version.clone());
+            package
+                .tags
+                .insert(asked.to_string(), release.version.clone());
         }
-        package.releases.insert(release.version, RawValue::from_string(text)?);
+        package
+            .releases
+            .insert(release.version, RawValue::from_string(text)?);
         Ok(())
     };
-    origin.get_all(paths, "application/json", MAX_RELEASE_BYTES, take).await
+    origin
+        .get_all(paths, "application/json", MAX_RELEASE_BYTES, take)
+        .await
 }

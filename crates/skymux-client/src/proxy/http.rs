@@ -19,9 +19,9 @@ const BAD_REQUEST: &[u8] =
     b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 const CONNECTED: &[u8] = b"HTTP/1.1 200 Connection Established\r\n\r\n";
 
-/// Whether npm asks for something that `skymux run` prepared.
-fn is_for_npm(target: &str, headers: &[String], local: SocketAddr) -> bool {
-    target.starts_with(packages::PREFIX) && express::is_host_local(headers, local)
+/// Whether npm or pip asks for something, because of `skymux run`.
+fn is_for_packages(target: &str, headers: &[String], local: SocketAddr) -> bool {
+    packages::is_for_packages(target) && express::is_host_local(headers, local)
 }
 
 pub(crate) async fn handle_http<R: Route>(
@@ -61,7 +61,9 @@ pub(crate) async fn handle_http<R: Route>(
         }
         let local_address = client.writer.local_addr()?;
         let packages = pages.packages.as_ref();
-        if let Some(packages) = packages.filter(|_| is_for_npm(target, &headers, local_address)) {
+        if let Some(packages) =
+            packages.filter(|_| is_for_packages(target, &headers, local_address))
+        {
             let (local, early) = client.into_parts()?;
             return packages.serve(local, method, target, &headers, early).await;
         }

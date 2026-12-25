@@ -20,8 +20,11 @@ use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
 
 /// Opens a connection to port 443 of a website, the way SkyMux carries all others.
-pub(crate) type Dial =
-    Arc<dyn Fn(&'static str) -> Pin<Box<dyn Future<Output = Result<DuplexStream>> + Send>> + Send + Sync>;
+pub(crate) type Dial = Arc<
+    dyn Fn(&'static str) -> Pin<Box<dyn Future<Output = Result<DuplexStream>> + Send>>
+        + Send
+        + Sync,
+>;
 
 type Connection = BufReader<TlsStream<DuplexStream>>;
 
@@ -113,7 +116,11 @@ async fn copy_exactly(
 
 async fn read_line(from: &mut (impl AsyncBufRead + Unpin)) -> Result<String> {
     let mut line = Vec::new();
-    timeout(SILENCE, (&mut *from).take(1024).read_until(b'\n', &mut line)).await??;
+    timeout(
+        SILENCE,
+        (&mut *from).take(1024).read_until(b'\n', &mut line),
+    )
+    .await??;
     ensure!(line.ends_with(b"\n"), "a line is too long or missing");
     Ok(String::from_utf8(line)?.trim().to_string())
 }
@@ -185,8 +192,9 @@ impl AsyncWrite for Limited {
     }
 }
 
-fn unpack(head: &Head, body: Vec<u8>, max: usize) -> Result<Vec<u8>> {
-    match head.header("content-encoding") {
+/// Unpacks a body that came with this `Content-Encoding`.
+pub(super) fn unpack(encoding: Option<&str>, body: Vec<u8>, max: usize) -> Result<Vec<u8>> {
+    match encoding {
         None => Ok(body),
         Some("gzip") => {
             let mut unpacked = Vec::new();
@@ -211,21 +219,19 @@ pub(super) struct Opened<'a> {
 impl Opened<'_> {
     pub(super) async fn copy_to(mut self, to: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
         copy_body(&mut self.connection, to, self.length).await?;
-        self.origin.put_back(&self.head, self.length, self.connection);
+        self.origin
+            .put_back(&self.head, self.length, self.connection);
         Ok(())
     }
 
-    pub(super) async fn read(self, max: usize) -> Result<Answer> {
-        let head = self.head.clone();
+    /// The whole body, as it came.
+    pub(super) async fn read(self, max: usize) -> Result<Vec<u8>> {
         let mut body = Limited {
             bytes: Vec::new(),
             max,
         };
         self.copy_to(&mut body).await?;
-        Ok(Answer {
-            status: head.status().unwrap_or(0),
-            body: unpack(&head, body.bytes, max)?,
-        })
+        Ok(body.bytes)
     }
 }
 
@@ -247,7 +253,9 @@ impl Origin {
     }
 
     fn put_back(&self, head: &Head, length: Length, connection: Connection) {
-        let closes = head.header("connection").is_some_and(|v| v.eq_ignore_ascii_case("close"));
+        let closes = head
+            .header("connection")
+            .is_some_and(|v| v.eq_ignore_ascii_case("close"));
         if !closes && length != Length::UntilClose {
             let mut idle = self.idle.lock().unwrap_or_else(PoisonError::into_inner);
             idle.push((Instant::now(), connection));
@@ -258,7 +266,9 @@ impl Origin {
         let connecting = async {
             let plain = (self.dial)(self.host).await?;
             let name = parse_server_name(self.host)?;
-            let tls = TlsConnector::from(self.tls.clone()).connect(name, plain).await?;
+            let tls = TlsConnector::from(self.tls.clone())
+                .connect(name, plain)
+                .await?;
             anyhow::Ok(BufReader::with_capacity(32 * 1024, tls))
         };
         timeout(SILENCE, connecting).await?
@@ -370,7 +380,9 @@ impl Origin {
                  Accept-Encoding: gzip\r\nUser-Agent: skymux\r\n\r\n"
             )
         });
-        connection.write_all(requests.collect::<String>().as_bytes()).await?;
+        connection
+            .write_all(requests.collect::<String>().as_bytes())
+            .await?;
         connection.flush().await?;
         for (i, path) in paths.iter().enumerate() {
             let head = read_head(&mut connection).await?;
@@ -382,7 +394,7 @@ impl Origin {
             copy_body(&mut connection, &mut body, length).await?;
             let answer = Answer {
                 status: head.status().unwrap_or(0),
-                body: unpack(&head, body.bytes, max)?,
+                body: unpack(head.header("content-encoding"), body.bytes, max)?,
             };
             answers.push((path.clone(), answer));
             if i + 1 == paths.len() {

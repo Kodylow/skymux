@@ -74,7 +74,11 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             saved_pages: saved::pages(),
             learning: saved::learning(),
             express_loader,
-            packages_trust: args.packages_ca_cert.as_deref().map(read_roots).transpose()?,
+            packages_trust: args
+                .packages_ca_cert
+                .as_deref()
+                .map(read_roots)
+                .transpose()?,
             proxy_auth,
             lan_share: sharing.lan_share,
             control_auth_token,
