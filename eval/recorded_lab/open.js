@@ -44,7 +44,7 @@ const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performan
    if(!a){if(!had)delete globalThis.SkyMuxLinks;return null}
    const guess=S.likelyNext(document),safe=S.safeLink(a,location.href);if(!had)delete globalThis.SkyMuxLinks;
    const e=(t,b)=>a.dispatchEvent(new PointerEvent(t,{bubbles:true,composed:true,pointerType:'mouse',button:b}));
-   addEventListener('pointerover',()=>{globalThis.__t=Date.now();setTimeout(()=>e('pointerdown',0),${D}-80);setTimeout(()=>a.click(),${D})},{once:true,capture:true});
+   addEventListener('pointerover',()=>{globalThis.__t=Date.now();setTimeout(()=>e('pointerdown',0),${D}-80);setTimeout(()=>{${process.env.STOP?'window.stop();':''}a.click()},${D})},{once:true,capture:true});
    return{at:mid(a),o:performance.timeOrigin,href:a.href,n:L.length,safe:!!safe,target:a.target,guess:guess.indexOf(a.href.split('#')[0])}})()`);
   // A real mouse, because the browser starts some loads itself when the pointer rests.
   if(go){await sl(300);const p=await attach();await p.send('Input.dispatchMouseEvent',{type:'mouseMoved',x:go.at[0],y:go.at[1]});go.t=(await p.ev('globalThis.__t')||Date.now())+D;p.close();
