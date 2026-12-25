@@ -6,18 +6,19 @@ use skymux_relay::{
     DEFAULT_MAX_EDGE_RESPONSE_BYTES, MAX_ALLOWED_CONNECTIONS, MAX_ALLOWED_DNS_CACHE_ENTRIES,
     MAX_ALLOWED_EDGE_REQUESTS_PER_CARRIER, MAX_ALLOWED_EDGE_RESPONSE_BYTES,
 };
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 mod ports;
+mod run;
 
 pub(crate) use ports::PortArgs;
+pub(crate) use run::RunArgs;
 
 macro_rules! everyday_commands {
     () => {
         "Use SkyMux
   connect         Turn SkyMux on. Start here
-  run             Run a developer tool, such as npm install, through SkyMux
+  run             Run a developer tool, such as npm, pip or ssh, faster
   fix             Find out why the internet is slow, and fix what can be fixed
   doctor          Find out why SkyMux isn't working
   record          Measure this Wi-Fi: delay, lost packets, speed and open ports
@@ -583,22 +584,6 @@ pub(crate) struct FixArgs {
     pub(crate) json: bool,
 }
 
-/// Options of `skymux run`.
-#[derive(clap::Args)]
-pub(crate) struct RunArgs {
-    /// Address of SkyMux's HTTP proxy, if `skymux connect` was given another one
-    #[arg(long, env = "SKYMUX_HTTP_PROXY", default_value = "127.0.0.1:8080")]
-    pub(crate) http_proxy: String,
-    /// The program to run, and what to pass to it
-    #[arg(
-        value_name = "COMMAND",
-        required = true,
-        trailing_var_arg = true,
-        allow_hyphen_values = true
-    )]
-    pub(crate) command: Vec<OsString>,
-}
-
 fn parse_carriers(raw: &str) -> std::result::Result<usize, String> {
     parse_bounded_usize(raw, "--carriers", 64)
 }
@@ -645,8 +630,9 @@ pub(crate) enum Cmd {
     ///
     /// Works for any program that follows the usual proxy settings, such as git, npm, pip, cargo and
     /// AI coding tools, and for the programs they start. `npm install` downloads a fraction of the data:
-    /// the relay reads the long lists of versions, and hears which packages you install. The packages
-    /// themselves still come from npm, encrypted up to this computer.
+    /// the relay reads the long lists of versions, and hears which packages you install. `pip install`
+    /// stops waiting for one thing at a time. The packages themselves still come from npm and PyPI,
+    /// encrypted up to this computer. In `ssh`, letters show as you type them, before their echo.
     Run(RunArgs),
 
     /// Remove the saved relay and its token from this computer

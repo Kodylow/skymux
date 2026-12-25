@@ -132,7 +132,6 @@ impl RawRelease {
             peers,
         }
     }
-
 }
 
 #[derive(Deserialize)]

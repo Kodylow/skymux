@@ -98,6 +98,7 @@ Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/releas
 - [Run your own relay](docs/self-hosting.md)
 - [Calls and video on bad Wi-Fi](docs/calls.md)
 - [The Chrome and Edge extension, and the Android browser](docs/read-ahead.md)
+- [Coding on a plane: npm, pip, ssh and more](docs/coding.md)
 - [Use two networks at once](docs/two-networks.md)
 - [Keep the whole home quick, from your router](docs/home.md)
 - [How SkyMux learns from everyday use](docs/learning.md)

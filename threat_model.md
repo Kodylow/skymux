@@ -217,6 +217,31 @@ path. That check goes by names and shapes, so it can miss one. Pages are
 held in memory under a random 128-bit id for up to 30 seconds after the last read, and
 never longer than five minutes.
 
+`skymux run npm install` asks a relay with `--express-pages` which versions npm will want
+(`packages/` in the relay and the client). The relay learns the names and version ranges in the
+project's `package.json`, on the command line and in its lockfile, but no names from a scope that npm
+is set to load from another registry. It answers with names and version numbers only. The client asks
+`registry.npmjs.org` for the descriptions, with their hashes, over its own TLS connection, and serves them
+to npm on the local proxy's address. So a relay can't bring in a package or a release that the
+registry doesn't have. It can hide releases: npm then picks an older one that fits the range.
+The client always asks for `latest` itself, so this works only for ranges that leave out the latest
+release, and gives no warning. The names in the answer are checked before they become part of an address. Per person,
+two searches run at once, each ends after 60 seconds or 5000 packages, and eight run on a relay. A relay
+never sees npm's sign-in, because npm doesn't send it to another address.
+
+`skymux run pip install` involves the relay only as a tunnel. The client serves PyPI's index on the
+local proxy's address with only the addresses of the files changed, so pip checks each file against the hash
+from PyPI. It answers only requests that call themselves pip or carry `x-skymux-run`. A website can
+send neither without a preflight, which is never answered. Another program on the computer can use
+both registries, as it can use the proxy. `skymux run` runs a helper in pip's Python with the person's rights,
+as pip does, without the current folder on its path. It writes no files.
+
+`skymux run ssh` sits between the person's terminal and `ssh`, as `script` or `tmux` do, and so handles
+what is typed and shown, passwords included. It keeps the current screen in memory and writes nothing down.
+Letters are drawn before their echo only after an echo since the last Enter, arrow or control key.
+A program that stops echoing in the middle of a line would have what is typed next shown for up to
+two seconds, or three round trips.
+
 All Express pages share the local proxy's address, so the client serves them sandboxed,
 with no scripts or network loads, and never passes on headers or a redirect to a
 non-web address from the relay. It answers only requests whose `Host` is that address and

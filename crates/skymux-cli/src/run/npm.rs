@@ -2,7 +2,7 @@
 //! running SkyMux get the descriptions of just those versions. If anything is unusual, npm runs as it
 //! always does.
 
-use super::Settings;
+use super::settings::Settings;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value};

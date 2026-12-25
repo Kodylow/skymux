@@ -2,44 +2,24 @@
 
 mod npm;
 mod pip;
+mod settings;
+#[cfg(unix)]
+mod ssh;
+#[cfg(unix)]
+mod typing;
 
+use self::settings::proxy_settings;
 use crate::args::RunArgs;
 use anyhow::{anyhow, ensure, Context, Result};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 use tokio::net::TcpStream;
 
 const CONNECT_WITHIN: Duration = Duration::from_secs(2);
-/// Addresses on this computer and its network, which a relay can't reach.
-const NOT_THROUGH: &str = "localhost,127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,.local";
-
 /// Tools that this does more for than setting a proxy.
-const STAND_INS: [&str; 3] = ["npm", "pip", "pip3"];
-
-/// What the tool gets to know.
-type Settings = Vec<(&'static str, OsString)>;
-
-fn proxy_settings(proxy: &str) -> Settings {
-    let url = format!("http://{proxy}");
-    let mut not_through = NOT_THROUGH.to_string();
-    if let Some(own) = ["no_proxy", "NO_PROXY"]
-        .iter()
-        .find_map(|k| std::env::var(k).ok())
-    {
-        not_through = format!("{own},{not_through}");
-    }
-    let mut settings = Settings::new();
-    // Tools disagree about the capitals.
-    for name in ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"] {
-        settings.push((name, url.clone().into()));
-    }
-    for name in ["no_proxy", "NO_PROXY", "npm_config_noproxy"] {
-        settings.push((name, not_through.clone().into()));
-    }
-    settings
-}
+const STAND_INS: [&str; 4] = ["npm", "pip", "pip3", "ssh"];
 
 /// Where the stand-ins for [`STAND_INS`] are. It comes first in the `PATH` of what runs, so an AI
 /// coding tool that calls `npm install` gets the same as a person who types `skymux run npm install`.
@@ -142,6 +122,11 @@ pub(crate) async fn run_command(args: RunArgs) -> Result<()> {
     let program = found.as_deref().map_or(name.as_os_str(), Path::as_os_str);
     let mut command = Command::new(program);
     command.args(rest);
+    #[cfg(unix)]
+    if Path::new(name).file_name() == Some(OsStr::new("ssh")) && ssh::has_terminal() {
+        // It doesn't go through SkyMux, so it doesn't matter whether that is on.
+        std::process::exit(ssh::run(command).await?);
+    }
     if !is_on {
         eprintln!("SkyMux isn't on, so this runs without it. Turn it on with `skymux connect`.");
         return become_program(command);

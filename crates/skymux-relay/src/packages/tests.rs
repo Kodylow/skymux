@@ -30,15 +30,27 @@ fn found(registry: &[(&str, &str)], wanted: &[(&str, &str)], if_needed: &[(&str,
 #[test]
 fn follows_dependencies_to_the_end() {
     let registry = [
-        ("app", r#"{"dist-tags": {"latest": "1.0.0"}, "versions": {"1.0.0": {
+        (
+            "app",
+            r#"{"dist-tags": {"latest": "1.0.0"}, "versions": {"1.0.0": {
             "dependencies": {"loop": "^1", "old": "npm:loop@~0.9", "gone": "1", "fork": "git://x"},
-            "optionalDependencies": {"native": "*"}}}}"#),
-        ("loop", r#"{"dist-tags": {"latest": "1.2.0"}, "versions": {"0.9.1": {}, "1.0.0": {},
-            "1.2.0": {"dependencies": {"app": "*"}}}}"#),
-        ("native", r#"{"versions": {"0.1.0": {"peerDependencies": {"tool": "1"},
-            "peerDependenciesMeta": {"tool": {"optional": true}}}}}"#),
-        ("tool", r#"{"versions": {"1.0.0": {"dependencies": {"left-out": "1"},
-            "peerDependencies": {"loop": "1.0.0"}}}}"#),
+            "optionalDependencies": {"native": "*"}}}}"#,
+        ),
+        (
+            "loop",
+            r#"{"dist-tags": {"latest": "1.2.0"}, "versions": {"0.9.1": {}, "1.0.0": {},
+            "1.2.0": {"dependencies": {"app": "*"}}}}"#,
+        ),
+        (
+            "native",
+            r#"{"versions": {"0.1.0": {"peerDependencies": {"tool": "1"},
+            "peerDependenciesMeta": {"tool": {"optional": true}}}}}"#,
+        ),
+        (
+            "tool",
+            r#"{"versions": {"1.0.0": {"dependencies": {"left-out": "1"},
+            "peerDependencies": {"loop": "1.0.0"}}}}"#,
+        ),
         ("left-out", r#"{"versions": {"1.0.0": {}}}"#),
     ];
     // npm looks at `tool` and what goes with it, but installs neither it nor what it needs.
@@ -51,11 +63,17 @@ fn follows_dependencies_to_the_end() {
 #[test]
 fn what_is_installed_counts_only_for_packages_that_are_needed() {
     let registry = [
-        ("a", r#"{"dist-tags": {"latest": "2.0.0"}, "versions": {"1.0.0": {}, "2.0.0": {}}}"#),
+        (
+            "a",
+            r#"{"dist-tags": {"latest": "2.0.0"}, "versions": {"1.0.0": {}, "2.0.0": {}}}"#,
+        ),
         ("b", r#"{"versions": {"1.0.0": {}}}"#),
     ];
     let installed = [("a", "^1"), ("b", "^1")];
-    assert_eq!(found(&registry, &[("a", "latest")], &installed), "a@2.0.0,1.0.0");
+    assert_eq!(
+        found(&registry, &[("a", "latest")], &installed),
+        "a@2.0.0,1.0.0"
+    );
 }
 
 #[test]
@@ -63,7 +81,9 @@ fn only_real_names_become_addresses() {
     for name in ["a", "@types/node", "JSONStream", "lodash.merge", "a~b_c-d"] {
         assert!(is_name(name), "{name}");
     }
-    for name in ["", ".", "..", "a/b", "@a", "@a/", "@a/b/c", "a?b", "a b", "a%2fb", "@/x", "\r\n"] {
+    for name in [
+        "", ".", "..", "a/b", "@a", "@a/", "@a/b/c", "a?b", "a b", "a%2fb", "@/x", "\r\n",
+    ] {
         assert!(!is_name(name), "{name}");
     }
 }

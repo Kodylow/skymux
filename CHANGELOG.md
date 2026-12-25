@@ -5,6 +5,19 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Added
+
+- **Install packages on a plane.** `skymux run npm install` and `skymux run pip install` take a fraction
+  of the time, and pick the same versions. On recordings of real plane Wi-Fi with high satellites, @@.
+  `skymux run` also works for `git`, AI coding tools and any other program that follows the proxy
+  settings. With npm, the relay learns which packages you install. See
+  [Coding on a plane](docs/coding.md).
+- **Letters show at once in a remote terminal.** With `skymux run ssh my-server`, what you type doesn't
+  wait for its echo from the other side of a satellite. The server needs nothing new. See
+  [A remote terminal](docs/coding.md#a-remote-terminal).
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and

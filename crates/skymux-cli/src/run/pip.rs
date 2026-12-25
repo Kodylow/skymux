@@ -1,7 +1,7 @@
 //! What `skymux run pip install` does before pip starts: it points pip to the package index of the
 //! running SkyMux, and starts a helper that asks there for what pip will want next.
 
-use super::Settings;
+use super::settings::Settings;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use ring::rand::{SecureRandom, SystemRandom};
 use std::ffi::{OsStr, OsString};

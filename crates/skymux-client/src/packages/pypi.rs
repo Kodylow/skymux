@@ -2,8 +2,8 @@
 //! A helper next to pip asks for the same things ahead and at the same time, and pip then finds them
 //! here. What pip gets is what the real index sent, apart from the addresses of the files.
 
+use super::answers::{answer_with, header, pass_on, RUN_HEADER};
 use super::origin::{unpack, Dial, Origin};
-use super::{answer_with, header, pass_on, RUN_HEADER};
 use anyhow::{ensure, Context, Result};
 use rustls::ClientConfig;
 use serde::Deserialize;

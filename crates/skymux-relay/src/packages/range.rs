@@ -258,10 +258,18 @@ mod tests {
             ("^0.2.3", "0.2.3 0.2.9", "0.3.0 0.2.2"),
             ("^0.0.3", "0.0.3", "0.0.4"),
             ("^0.0", "0.0.7", "0.1.0"),
-            ("^1.2.3-beta.2", "1.2.3-beta.4 1.2.3 1.5.0", "1.2.3-beta.1 1.2.4-beta.9"),
+            (
+                "^1.2.3-beta.2",
+                "1.2.3-beta.4 1.2.3 1.5.0",
+                "1.2.3-beta.1 1.2.4-beta.9",
+            ),
             ("~1.2", "1.2.0 1.2.9", "1.3.0 1.1.9"),
             ("~> 1", "1.9.9", "2.0.0"),
-            ("1.x || >= 2.5.0 || 5.0.0 - 7.2", "1.0.0 2.5.0 9.0.0 7.2.9", "2.4.9 0.9.0"),
+            (
+                "1.x || >= 2.5.0 || 5.0.0 - 7.2",
+                "1.0.0 2.5.0 9.0.0 7.2.9",
+                "2.4.9 0.9.0",
+            ),
             ("1.2.3 - 2.3", "1.2.3 2.3.9", "2.4.0 1.2.2"),
             (">1.2 <=2", "1.3.0 2.9.9", "1.2.9 3.0.0"),
             ("<1.2", "1.1.9", "1.2.0 1.2.0-beta"),
@@ -272,10 +280,16 @@ mod tests {
         ] {
             let read = Range::read(range).unwrap();
             for v in yes.split(' ') {
-                assert!(read.holds(&Version::parse(v).unwrap(), false), "{range} {v}");
+                assert!(
+                    read.holds(&Version::parse(v).unwrap(), false),
+                    "{range} {v}"
+                );
             }
             for v in no.split(' ') {
-                assert!(!read.holds(&Version::parse(v).unwrap(), false), "{range} {v}");
+                assert!(
+                    !read.holds(&Version::parse(v).unwrap(), false),
+                    "{range} {v}"
+                );
             }
         }
         for other in ["latest", "github:a/b", "https://a.example/b.tgz", "1.2.3.4"] {
