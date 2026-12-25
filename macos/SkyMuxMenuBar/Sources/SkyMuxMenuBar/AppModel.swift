@@ -543,7 +543,7 @@ final class AppModel: ObservableObject {
         case .inactive:
             setupProblem = "No active pass has this code. Check each letter, or ask whoever sent it."
         case .unreachable:
-            setupProblem = "Couldn't check the code. Check the \(wifi), then try again."
+            setupProblem = "SkyMux isn't answering. If other sites open, try again in a few minutes."
         }
     }
 
