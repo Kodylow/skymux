@@ -11,6 +11,7 @@ use super::lanes::Lanes;
 use super::link::{Link, FIRST_WINDOW, START_PIECE};
 use super::networks::{other, Choice, Networks, View};
 use super::out_stream::{Kind, LaneSet, OutStream, BACKGROUND, LEVELS, PAGE_LEVELS};
+use crate::budget::Held;
 use crate::frame::{Frame, FrameType, Network, HEADER_LEN};
 use crate::slots::{Key, Slots};
 use crate::tuning::{Changes, Tuning};
@@ -77,7 +78,7 @@ pub(super) struct State {
     pub(super) held_since: Option<Instant>,
     pub(super) networks: Networks,
     /// Bytes waiting or not acknowledged.
-    pub(super) memory: usize,
+    pub(super) memory: Held,
     pub(super) rescued: u64,
     /// How often a call began or ended. Odd while one is on.
     pub(super) call_changes: u64,
@@ -380,7 +381,7 @@ impl State {
 
     pub(super) fn forget_bytes(&mut self, frame: &Frame) {
         if frame.frame_type == FrameType::Data {
-            self.memory -= frame.payload.len();
+            self.memory.give_back(frame.payload.len());
         }
     }
 

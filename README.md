@@ -6,6 +6,8 @@ Satellite Wi-Fi is slow mostly because every request waits about 0.6 seconds for
 
 SkyMux is open source and runs on Android, macOS and Linux. The iOS app is source code only for now.
 
+So far the Android app has run only on emulators, and the Mac app only on GitHub's test Macs. If something breaks on your device, [please tell us](https://github.com/Kodylow/skymux/issues).
+
 ## Does it work?
 
 We opened 24 public websites over recordings of real connections, most of them measured on planes. This is how long a page took to show its first text, as the median:
@@ -44,7 +46,7 @@ Before a trip, tap **Get ready to fly**. It says what Wi-Fi your airline offers,
 
 ### Mac
 
-Needs macOS 13 or newer on Apple silicon.
+Made for macOS 13 or newer on Apple silicon. We test it on macOS 26.
 
 1. Download `skymux-macos-arm64.zip` from the [latest release](https://github.com/Kodylow/skymux/releases/latest), unzip it and move SkyMux to Applications.
 2. Open it. The app is not notarized yet, so macOS will block it the first time. Allow it in System Settings, under Privacy & Security.
