@@ -19,7 +19,7 @@ use crate::tuning::{Changes, Tuning};
 
 /// Bytes a stream may keep waiting for a carrier: a quarter of what may be on the way, within these
 /// limits. More would only sit in memory, and what the sender finds more urgent would wait behind it.
-const MIN_QUEUED: usize = 32 * 1024;
+const MIN_QUEUED: usize = 16 * 1024;
 pub(super) const MAX_QUEUED: usize = 256 * 1024;
 /// Pieces of padding that are enough to tell a slow link by, 42 KB in all.
 pub(super) const PROBE_PIECES: usize = 14;
