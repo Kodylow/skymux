@@ -91,9 +91,6 @@ jobs:
           fi
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
-      - name: Build libskymux_ffi.so (arm64-v8a + x86_64)
-        run: ./mobile/android/build-android-lib.sh
-
       - name: Prepare Android release signing (optional)
         id: signing
         env:
@@ -132,6 +129,13 @@ jobs:
           echo "keystore_path=$KEYSTORE_PATH" >> "$GITHUB_OUTPUT"
           echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "Android release signing configured."
+
+      # The signed APK holds only the engine for phones. The debug APK and the Google Play bundle also
+      # hold the one for emulators, which android-vpn.yml runs.
+      - name: Build libskymux_ffi.so
+        env:
+          SKYMUX_ABIS: ${{ (inputs.release || steps.signing.outputs.signed != 'true') && 'arm64-v8a x86_64' || 'arm64-v8a' }}
+        run: ./mobile/android/build-android-lib.sh
 
       # The debug APK is only a fallback for builds that can't be signed.
       - name: Run unit tests and assemble the APK

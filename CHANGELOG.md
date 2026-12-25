@@ -5,6 +5,14 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Changed
+
+- The first photo or file you send on a plane with a high satellite arrives sooner. SkyMux finds out how
+  fast the way up is while nothing else is going on, instead of during the upload. That sends 42 KB once
+  after starting, or 84 KB if a lost packet spoils it, and only where a round trip takes 0.2 s or more.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and
