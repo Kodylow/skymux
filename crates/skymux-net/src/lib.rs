@@ -1,5 +1,6 @@
 //! Networking that knows nothing about tunnels: which destinations are allowed, rate limits, TLS,
-//! certificate pinning, checking sealed servers, socket tuning and reading HTTP headers.
+//! certificate pinning, checking sealed servers, socket tuning, the limit on open files and reading
+//! HTTP headers.
 
 mod attestation;
 mod crowd;
@@ -7,6 +8,7 @@ mod device_network;
 mod egress;
 mod http;
 mod lookup;
+mod open_files;
 mod pin;
 mod radio;
 mod security;
@@ -23,6 +25,7 @@ pub use device_network::DeviceNetwork;
 pub use egress::{EgressPolicy, SMTP_RELAY_PORT};
 pub use http::Head;
 pub use lookup::lookup;
+pub use open_files::raise_open_file_limit;
 pub use pin::{build_wss_pinned_tls_config, parse_spki_pin_sha256};
 pub use radio::Radio;
 pub use security::{

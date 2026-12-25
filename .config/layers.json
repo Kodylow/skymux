@@ -25,6 +25,7 @@
         "security",
         "signed",
         "lookup",
+        "open_files",
         "socket",
         "device_network",
         "tls",

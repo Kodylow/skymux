@@ -18,7 +18,7 @@ use crate::proxy::edge::handle_accel_edge;
 use crate::proxy::express::{save_page, ExpressRoute, LocalPages, RecentPages, SaveError};
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
-use crate::proxy::{accept_loop, Route};
+use crate::proxy::{accept_loop, most_connections, Protocol, Route};
 use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPages};
 use anyhow::{anyhow, Context, Result};
@@ -33,8 +33,6 @@ use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
-/// Direct Mode opens a socket for every connection. Through a relay they share a few.
-const MAX_DIRECT_CONNS: usize = 512;
 /// How soon a running SkyMux notices that its owner started or stopped sharing.
 const SHARING_CHECK: Duration = Duration::from_secs(2);
 
@@ -136,11 +134,13 @@ impl Engine {
             servers.spawn(keep_asking(questions.clone(), route.clone()));
         }
         let (shares_learning, _) = watch::channel(cfg.learning.share);
+        let is_direct = matches!(mode, Mode::Direct(_));
+        let slots = most_connections(cfg.open_files, is_direct, !cfg.direct_sites.is_empty());
+        let slots = Arc::new(Semaphore::new(slots));
         match &mode {
             Mode::Relay(pool) => {
                 let share = shares_learning.subscribe();
                 servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
-                let slots = Arc::new(Semaphore::new(Semaphore::MAX_PERMITS));
                 let relay_only = Arc::new(through().only_chosen_go_direct());
                 spawn_socks(&mut servers, &relay_only, socks, &slots, &auth);
                 if cfg.http_falls_back {
@@ -152,11 +152,18 @@ impl Engine {
                     let cache = Arc::new(EdgeCache::new(4096));
                     let handle =
                         move |app, pool, auth| handle_accel_edge(app, pool, cache.clone(), auth);
-                    servers.spawn(accept_loop(listener, slots, pool.clone(), auth, handle));
+                    let http = Protocol::Http;
+                    servers.spawn(accept_loop(
+                        listener,
+                        http,
+                        slots,
+                        pool.clone(),
+                        auth,
+                        handle,
+                    ));
                 }
             }
             Mode::Direct(accel) => {
-                let slots = Arc::new(Semaphore::new(MAX_DIRECT_CONNS));
                 spawn_socks(&mut servers, accel, socks, &slots, &auth);
                 spawn_http(&mut servers, accel, http, &slots, &auth, &pages);
             }
@@ -433,7 +440,15 @@ fn spawn_socks<R: Route>(
     auth: &Option<Arc<ProxyAuth>>,
 ) {
     let (slots, route, auth) = (slots.clone(), route.clone(), auth.clone());
-    servers.spawn(accept_loop(listener, slots, route, auth, handle_socks5));
+    let socks = Protocol::Socks5;
+    servers.spawn(accept_loop(
+        listener,
+        socks,
+        slots,
+        route,
+        auth,
+        handle_socks5,
+    ));
 }
 
 fn spawn_http<R: Route>(
@@ -447,5 +462,6 @@ fn spawn_http<R: Route>(
     let (slots, route, auth) = (slots.clone(), route.clone(), auth.clone());
     let pages = pages.clone();
     let handle = move |app, route, auth| handle_http(app, route, auth, pages.clone());
-    servers.spawn(accept_loop(listener, slots, route, auth, handle));
+    let http = Protocol::Http;
+    servers.spawn(accept_loop(listener, http, slots, route, auth, handle));
 }

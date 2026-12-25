@@ -1,6 +1,6 @@
 use crate::trusted_proxy::TrustedProxies;
 use anyhow::{anyhow, Result};
-use skymux_net::EgressPolicy;
+use skymux_net::{raise_open_file_limit, EgressPolicy};
 use skymux_proto::MAX_FRAME_LEN;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -152,7 +152,8 @@ impl RelayConfig {
     /// the system allows. Many systems start programs with 1,024, so this raises the limit first.
     pub(crate) fn connection_limit(&self) -> usize {
         let wanted = self.effective_max_connections();
-        let allowed = open_file_limit().map_or(wanted, |files| most_connections(wanted, files));
+        let allowed =
+            raise_open_file_limit().map_or(wanted, |files| most_connections(wanted, files));
         if allowed < wanted {
             tracing::warn!(
                 allowed,
@@ -166,7 +167,7 @@ impl RelayConfig {
     /// How many streams to keep for devices that are gone for longer than a minute. Each is an open
     /// connection to a website, so they get at most a quarter of the open files.
     pub(crate) fn kept_stream_limit(&self) -> usize {
-        open_file_limit().map_or(MAX_KEPT_STREAMS, |files| {
+        raise_open_file_limit().map_or(MAX_KEPT_STREAMS, |files| {
             most_connections(MAX_KEPT_STREAMS, files / 2)
         })
     }
@@ -341,27 +342,6 @@ pub fn validate_auth_token(token: &str) -> Result<()> {
 fn most_connections(wanted: usize, open_files: u64) -> usize {
     let half = usize::try_from(open_files / 2).unwrap_or(usize::MAX);
     wanted.min(half.max(1))
-}
-
-/// Raises the limit on open files as far as the system lets this program. `None` if there is none,
-/// or if it is unknown.
-#[cfg(target_os = "linux")]
-fn open_file_limit() -> Option<u64> {
-    use rustix::process::{getrlimit, setrlimit, Resource, Rlimit};
-    let maximum = getrlimit(Resource::Nofile).maximum;
-    let raised = Rlimit {
-        current: maximum,
-        maximum,
-    };
-    if let Err(e) = setrlimit(Resource::Nofile, raised) {
-        tracing::warn!(error = %e, "could not raise the limit on open files");
-    }
-    getrlimit(Resource::Nofile).current
-}
-
-#[cfg(not(target_os = "linux"))]
-fn open_file_limit() -> Option<u64> {
-    None
 }
 
 #[cfg(test)]

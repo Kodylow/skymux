@@ -12,7 +12,7 @@ use skymux_client::direct::DirectAccelerator;
 use skymux_client::doctor::PUBLIC_NAME_SERVER;
 use skymux_client::{detect_lan_ipv4_candidates, ClientListenConfig, Engine};
 use skymux_core::{CarrierPool, ConnectFailureReason, ExtraNetwork, PoolConfig};
-use skymux_net::{build_client_tls_config, DeviceNetwork};
+use skymux_net::{build_client_tls_config, raise_open_file_limit, DeviceNetwork};
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,7 +40,8 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
         return Err(anyhow!("--whole-mac only works on a Mac"));
     }
     let plan = choose(&args).await?;
-    let (listen, is_login_generated) = build_client_listen_config(&args)?;
+    let (mut listen, is_login_generated) = build_client_listen_config(&args)?;
+    listen.open_files = raise_open_file_limit();
     if matches!(plan, Plan::Direct) && listen.accel_listen.is_some() {
         return Err(anyhow!(
             "--accel-listen only works with a relay. Add --relay"
