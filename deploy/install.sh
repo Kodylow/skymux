@@ -88,7 +88,17 @@ add_command() {
     cat >"$COMMAND" <<EOF
 #!/bin/sh
 # Runs a command in the SkyMux relay on this server, such as: skymux pair
-[ -w /var/run/docker.sock ] || exec sudo docker exec $NAME "\$@"
+case \${1:-} in
+'' | -*)
+    echo "skymux pair makes a code for another device."
+    echo "More: https://github.com/Kodylow/skymux/blob/main/deploy/README.md"
+    exit ;;
+esac
+[ -w /var/run/docker.sock ] || exec sudo "\$0" "\$@"
+if [ "\$(docker container inspect -f '{{.State.Running}}' $NAME 2>/dev/null)" = false ]; then
+    echo "The relay is stopped. Start it: sudo docker start $NAME" >&2
+    exit 1
+fi
 exec docker exec $NAME "\$@"
 EOF
     chmod 755 "$COMMAND"

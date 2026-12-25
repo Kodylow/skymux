@@ -8,6 +8,8 @@ curl -fsSL https://raw.githubusercontent.com/Kodylow/skymux/main/deploy/install.
 
 It ends with a pairing code. [Install SkyMux](https://skymux.replit.app) on your phone or Mac, then scan the square or type the code into the app.
 
+If the app can't reach the server, check that TCP ports 80 and 443 are open in your cloud provider's firewall, and that the relay runs: `sudo docker start skymux-relay`.
+
 You don't need a domain name. If you have one that points to the server, add it at the end:
 
 ```bash
