@@ -2057,6 +2057,7 @@ dependencies = [
  "skymux-core",
  "skymux-net",
  "skymux-proto",
+ "socket2 0.5.10",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",

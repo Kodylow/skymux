@@ -17,6 +17,7 @@ use skymux_net::{tune_tcp_stream, CrowdStream, CrowdWatch, HostCongestionControl
 use skymux_proto::express::SEALED_HOST;
 use skymux_proto::learning::Note;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, Purpose, PROTO_MAGIC};
+use socket2::SockRef;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -30,6 +31,10 @@ use tracing::{debug, info, warn};
 const EDGE_QUEUE_FRAMES: usize = 64;
 /// Carrier read buffer. TLS yields at most one 16 KiB record per read.
 const READ_BUFFER_LEN: usize = 32 * 1024;
+/// Connections the system holds until the relay takes them. Tokio asks for 1,024, which a full plane
+/// that reconnects at once goes over, and those left out wait a second or more to try again. Linux
+/// itself allows 4,096 unless told otherwise.
+const ACCEPT_QUEUE: i32 = 4096;
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// Log the congestion control in use. Without BBR, ordinary packet loss makes long-distance
@@ -59,7 +64,12 @@ pub(crate) fn report_congestion_control(behind_proxy: bool) -> HostCongestionCon
 pub(crate) async fn listen(config: &RelayConfig) -> Result<Vec<TcpListener>> {
     let addrs = std::iter::once(&config.listen_addr).chain(&config.also_listen);
     try_join_all(addrs.map(|addr| async move {
-        TcpListener::bind(addr)
+        let bound = async {
+            let listener = TcpListener::bind(addr).await?;
+            SockRef::from(&listener).listen(ACCEPT_QUEUE)?;
+            Ok::<_, std::io::Error>(listener)
+        };
+        bound
             .await
             .with_context(|| format!("cannot listen on {addr}"))
     }))
@@ -174,8 +184,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         config.effective_dns_cache_max_entries(),
     ));
     let max_connections = config.connection_limit();
-    let conn_sem = Arc::new(Semaphore::new(max_connections));
-    let handshakes = Arc::new(Handshakes::default());
+    let handshakes = Arc::new(Handshakes::new(Arc::new(Semaphore::new(max_connections))));
     let sessions = Arc::new(Sessions::new(&config, None).await?);
     let config = Arc::new(config);
 
@@ -188,7 +197,7 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
 
     loop {
         let (tcp, peer) = accept_carrier(&listeners).await;
-        let Ok(conn_permit) = conn_sem.clone().try_acquire_owned() else {
+        let Some(mut handshake) = handshakes.begin(peer.ip()) else {
             if !config.zero_knowledge {
                 warn!(
                     %peer,
@@ -203,26 +212,26 @@ pub async fn run_relay(config: RelayConfig, tls_config: Arc<ServerConfig>) -> Re
         let edge_tls = edge_tls.clone();
         let config = config.clone();
         let dns_cache = dns_cache.clone();
-        let handshake = handshakes.begin(peer.ip());
         let sessions = sessions.clone();
 
         tokio::spawn(async move {
-            let _conn_permit = conn_permit;
             let tune = tune_tcp_stream(&tcp);
             let (tcp, crowd) = CrowdStream::new(tcp);
             if !config.zero_knowledge {
                 debug!(%peer, cc = %tune.congestion_control, "carrier TCP accepted");
             }
-            let accepted = tokio::select! {
-                accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => accepted,
-                () = handshake.evicted() => {
-                    if !config.zero_knowledge {
-                        debug!(%peer, "mTLS handshake ended: too many unfinished ones at this address");
-                    }
-                    return;
+            let evicted = || {
+                if !config.zero_knowledge {
+                    debug!(%peer, "mTLS handshake ended: a newer one needed its room");
                 }
             };
-            drop(handshake);
+            let accepted = tokio::select! {
+                accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)) => accepted,
+                () = handshake.evicted() => return evicted(),
+            };
+            let Some(_conn_permit) = handshake.finish() else {
+                return evicted();
+            };
             let ended = match accepted {
                 Ok(Ok(tls)) => {
                     handle_carrier(

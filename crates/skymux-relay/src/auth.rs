@@ -1,10 +1,11 @@
 use crate::config::RelayConfig;
 use skymux_net::rate_limit_key;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex as SyncMutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, Notify};
+use std::time::Duration;
+use tokio::sync::{oneshot, Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 struct FailureRecord {
     failures: u32,
@@ -101,64 +102,129 @@ impl IpAuthRateLimiter {
     }
 }
 
-/// Unfinished TLS handshakes one address may have at a time.
-pub(crate) const MAX_HANDSHAKES_PER_ADDRESS: usize = 32;
+/// Unfinished TLS handshakes that one address may have even when the relay is nearly full.
+const FEW_HANDSHAKES: usize = 32;
+/// Real handshakes take one round trip here, or a few when packets are lost.
+const STUCK_HANDSHAKE: Duration = Duration::from_secs(5);
 
-/// The TLS handshakes in progress at each address, oldest first.
+/// The TLS handshakes in progress. Each holds one of the relay's connection slots.
 ///
 /// A certificate cannot be guessed, so failed handshakes need no waiting time, which would also
 /// lock out everyone else on the same cabin Wi-Fi. What a stranger can do is leave handshakes
-/// unfinished. Over the limit, the oldest one ends, because a real one takes a few round trips.
+/// unfinished. So the oldest one makes room when slots run short, because a real one takes a few
+/// round trips. It must not happen sooner: everyone on a plane reconnects at the same moment, and
+/// they would throw each other out.
+pub(crate) struct Handshakes {
+    slots: Arc<Semaphore>,
+    unfinished: SyncMutex<Unfinished>,
+}
+
+/// Keys count up, so the first one is always the oldest.
 #[derive(Default)]
-pub(crate) struct Handshakes(SyncMutex<HashMap<IpAddr, VecDeque<Arc<Notify>>>>);
+struct Unfinished {
+    next: u64,
+    all: BTreeMap<u64, Waiting>,
+    by_address: HashMap<IpAddr, BTreeSet<u64>>,
+}
 
-impl Handshakes {
-    fn lock(&self) -> MutexGuard<'_, HashMap<IpAddr, VecDeque<Arc<Notify>>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
+struct Waiting {
+    address: IpAddr,
+    since: Instant,
+    slot: OwnedSemaphorePermit,
+    /// Dropping it tells the handshake that it was evicted.
+    _keep: oneshot::Sender<()>,
+}
 
-    pub(crate) fn begin(self: &Arc<Self>, ip: IpAddr) -> Handshake {
-        let key = rate_limit_key(ip);
-        let evicted = Arc::new(Notify::new());
-        let mut all = self.lock();
-        let here = all.entry(key).or_default();
-        if here.len() >= MAX_HANDSHAKES_PER_ADDRESS {
-            if let Some(oldest) = here.pop_front() {
-                oldest.notify_one();
+impl Unfinished {
+    fn remove(&mut self, id: u64) -> Option<OwnedSemaphorePermit> {
+        let gone = self.all.remove(&id)?;
+        if let Some(here) = self.by_address.get_mut(&gone.address) {
+            here.remove(&id);
+            if here.is_empty() {
+                self.by_address.remove(&gone.address);
             }
         }
-        here.push_back(evicted.clone());
-        Handshake {
-            all: self.clone(),
-            key,
-            evicted,
-        }
+        Some(gone.slot)
     }
 }
 
-/// One handshake in progress. Drop it when the handshake ends.
+impl Handshakes {
+    pub(crate) fn new(slots: Arc<Semaphore>) -> Self {
+        Self {
+            slots,
+            unfinished: SyncMutex::default(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Unfinished> {
+        self.unfinished
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Finds a slot for a new connection, or `None` if finished ones hold them all.
+    ///
+    /// One address may hold as many as are still free, so it always leaves room for others. Over
+    /// that, a stuck handshake makes room before a recent one at the same address does.
+    pub(crate) fn begin(self: &Arc<Self>, ip: IpAddr) -> Option<Handshake> {
+        let address = rate_limit_key(ip);
+        let mut unfinished = self.lock();
+        let share = FEW_HANDSHAKES.max(self.slots.available_permits());
+        let oldest = unfinished.all.first_key_value();
+        let stuck = oldest.filter(|(_, oldest)| oldest.since.elapsed() > STUCK_HANDSHAKE);
+        let (oldest, stuck) = (oldest.map(|(id, _)| *id), stuck.map(|(id, _)| *id));
+        let here = unfinished.by_address.get(&address);
+        let over_share = here
+            .filter(|here| here.len() >= share)
+            .and_then(|here| stuck.or(here.first().copied()));
+        let slot = over_share
+            .and_then(|id| unfinished.remove(id))
+            .or_else(|| self.slots.clone().try_acquire_owned().ok())
+            .or_else(|| unfinished.remove(oldest?))?;
+
+        let id = unfinished.next;
+        unfinished.next += 1;
+        let (keep, evicted) = oneshot::channel();
+        unfinished.by_address.entry(address).or_default().insert(id);
+        unfinished.all.insert(
+            id,
+            Waiting {
+                address,
+                since: Instant::now(),
+                slot,
+                _keep: keep,
+            },
+        );
+        Some(Handshake {
+            handshakes: self.clone(),
+            id,
+            evicted,
+        })
+    }
+}
+
+/// One handshake in progress. Dropping it frees its slot.
 pub(crate) struct Handshake {
-    all: Arc<Handshakes>,
-    key: IpAddr,
-    evicted: Arc<Notify>,
+    handshakes: Arc<Handshakes>,
+    id: u64,
+    evicted: oneshot::Receiver<()>,
 }
 
 impl Handshake {
     /// Returns when this handshake has to make room for a newer one.
-    pub(crate) async fn evicted(&self) {
-        self.evicted.notified().await;
+    pub(crate) async fn evicted(&mut self) {
+        let _ = (&mut self.evicted).await;
+    }
+
+    /// The slot, for as long as the connection lasts. `None` if it went to a newer handshake.
+    pub(crate) fn finish(self) -> Option<OwnedSemaphorePermit> {
+        self.handshakes.lock().remove(self.id)
     }
 }
 
 impl Drop for Handshake {
     fn drop(&mut self) {
-        let mut all = self.all.lock();
-        if let Some(here) = all.get_mut(&self.key) {
-            here.retain(|other| !Arc::ptr_eq(other, &self.evicted));
-            if here.is_empty() {
-                all.remove(&self.key);
-            }
-        }
+        self.handshakes.lock().remove(self.id);
     }
 }
 
@@ -188,5 +254,73 @@ impl WindowCounter {
         }
         self.count = self.count.saturating_add(1);
         self.count <= self.limit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLANE: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 1));
+    const STRANGER: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(198, 51, 100, 1));
+
+    fn relay(slots: usize) -> Arc<Handshakes> {
+        Arc::new(Handshakes::new(Arc::new(Semaphore::new(slots))))
+    }
+
+    fn begin(relay: &Arc<Handshakes>, ip: IpAddr, count: usize) -> Vec<Handshake> {
+        (0..count).map(|_| relay.begin(ip).unwrap()).collect()
+    }
+
+    /// How many of these were not evicted.
+    fn finish(handshakes: Vec<Handshake>) -> usize {
+        let done = handshakes.into_iter().filter_map(Handshake::finish);
+        done.collect::<Vec<_>>().len()
+    }
+
+    /// Connections made one after the other, as they are most of the time.
+    fn connect(relay: &Arc<Handshakes>, ip: IpAddr, count: usize) -> Vec<OwnedSemaphorePermit> {
+        let connections = (0..count).map(|_| relay.begin(ip).unwrap().finish().unwrap());
+        connections.collect()
+    }
+
+    #[test]
+    fn a_stranger_cannot_take_the_room_of_other_addresses() {
+        let relay = relay(1000);
+        let _connected = connect(&relay, PLANE, 600);
+
+        let devices = begin(&relay, PLANE, 80);
+        let junk = begin(&relay, STRANGER, 5000);
+        assert_eq!(finish(devices), 80);
+        // Half of the 320 slots that were left.
+        assert_eq!(finish(junk), 160);
+        assert_eq!(relay.slots.available_permits(), 400);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_plane_reconnects_to_a_relay_full_of_stuck_handshakes() {
+        let relay = relay(200);
+        let addresses = (0..200u8).map(|n| [198, 51, 100, n].into());
+        let junk: Vec<_> = addresses.map(|ip| relay.begin(ip).unwrap()).collect();
+        tokio::time::advance(Duration::from_secs(6)).await;
+
+        let devices = begin(&relay, PLANE, 128);
+        assert_eq!(finish(devices), 128);
+        assert_eq!(finish(junk), 72);
+    }
+
+    #[test]
+    fn strangers_at_many_addresses_give_way_but_connected_devices_do_not() {
+        let relay = relay(100);
+        let addresses = (0..100u8).map(|n| [198, 51, 100, n].into());
+        let junk: Vec<_> = addresses.map(|ip| relay.begin(ip).unwrap()).collect();
+        assert_eq!(relay.slots.available_permits(), 0);
+
+        let mut devices = connect(&relay, PLANE, 8);
+        assert_eq!(finish(junk), 92);
+        devices.extend(connect(&relay, PLANE, 92));
+        assert!(relay.begin(PLANE).is_none(), "someone lost a connection");
+        devices.pop();
+        assert!(relay.begin(PLANE).is_some());
     }
 }
