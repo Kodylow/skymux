@@ -76,14 +76,14 @@ fn stall_state(st: &LoadState, now: Instant) -> (Stall, Option<Duration>) {
 }
 
 impl CarrierPool {
-    /// The best carrier for a request that stays on one.
-    pub(super) async fn pick_carrier(&self, exclude_id: Option<usize>) -> Option<Arc<Carrier>> {
+    /// The best carrier to use now.
+    pub(super) async fn pick_carrier(&self) -> Option<Arc<Carrier>> {
         let all: Vec<Arc<Carrier>> = self
             .carriers
             .read()
             .await
             .values()
-            .filter(|c| c.is_healthy() && Some(c.id) != exclude_id)
+            .filter(|c| c.is_healthy())
             .cloned()
             .collect();
         let rr = self.rr.fetch_add(1, Ordering::Relaxed) as usize;

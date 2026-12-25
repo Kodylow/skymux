@@ -103,7 +103,3 @@ This should print `bbr`. If it doesn't:
 - **An app platform that provides HTTPS:** run the image with the command `relay`, and set `SKYMUX_AUTH_TOKEN` to a random secret of at least 32 characters. The relay listens on the platform's `PORT`.
 - **Without Docker, using certificates instead of codes:** [skymux-relay.service](skymux-relay.service). Phones can't pair with this kind by code.
 - **From source:** `sudo deploy/install.sh --build` in a copy of this repository.
-
-## Share one laptop's connection
-
-[share-from-laptop.sh](share-from-laptop.sh) lets a phone browse through SkyMux on your laptop with nothing installed on the phone.

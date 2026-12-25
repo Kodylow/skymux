@@ -1,5 +1,6 @@
 //! The options of `skymux fix`.
 
+use super::certs::CertArgs;
 use super::token::TokenArgs;
 
 /// Options of `skymux fix`.
@@ -15,6 +16,14 @@ pub(crate) struct FixArgs {
     /// Only look for the cause, and try nothing
     #[arg(long)]
     pub(crate) check_only: bool,
+    /// Only check SkyMux itself: the relay, how it lets you in, and this computer's ports and proxy
+    #[arg(long)]
+    pub(crate) setup_only: bool,
+    #[command(flatten)]
+    pub(crate) certs: CertArgs,
+    /// Name in the relay's certificate
+    #[arg(long, default_value = "localhost", hide_short_help = true)]
+    pub(crate) server_name: String,
     /// What the Wi-Fi radio says, from the Mac app: the command can't ask it there
     #[arg(long, hide = true, allow_negative_numbers = true)]
     pub(crate) signal_dbm: Option<i32>,

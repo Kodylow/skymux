@@ -1,36 +1,26 @@
 use crate::config::MAX_ALLOWED_DNS_CACHE_ENTRIES;
-use crate::origin::EdgeUpstream;
+use crate::origin::Upstream;
 use crate::owner::Owner;
 use anyhow::{anyhow, Result};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::{pem::PemObject, CertificateDer};
 use std::collections::HashMap;
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tokio::net::lookup_host;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-/// Origin-side TLS trust, plus the idle connections that edge requests reuse.
-pub(crate) fn build_edge_tls_config(extra_ca: Option<&PathBuf>) -> Result<Arc<EdgeUpstream>> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    if let Some(path) = extra_ca {
-        let data = std::fs::read(path)?;
-        let mut rd = std::io::BufReader::new(data.as_slice());
-        for cert in CertificateDer::pem_reader_iter(&mut rd) {
-            roots.add(cert?)?;
-        }
-    }
+/// Trusts the public certificate authorities, and keeps idle connections to websites for reuse.
+pub(crate) fn web_upstream() -> Result<Arc<Upstream>> {
+    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     let cfg =
         ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
             .with_no_client_auth();
-    Ok(Arc::new(EdgeUpstream::new(Arc::new(cfg))))
+    Ok(Arc::new(Upstream::new(Arc::new(cfg))))
 }
 
 /// Nearly every lookup that gets an answer has it by now: 99% of 1,273 popular sites, asked from a
@@ -66,7 +56,7 @@ struct DnsInner {
     state: Mutex<DnsState>,
 }
 
-/// Host lookup cache shared by tunnel opens and edge requests.
+/// Host lookup cache shared by tunnels and page loads.
 ///
 /// Concurrent lookups of one host always share a single query. Answers are kept only when the TTL
 /// is non-zero, so blind (zero-knowledge) relays, which run with a zero TTL, retain no host names.

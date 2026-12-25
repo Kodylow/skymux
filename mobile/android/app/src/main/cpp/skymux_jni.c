@@ -43,18 +43,9 @@ Java_dev_skymux_engine_SkyMuxBridge_diagnosticsJson(JNIEnv *env, jobject thiz) {
 }
 
 JNIEXPORT jstring JNICALL
-Java_dev_skymux_engine_SkyMuxBridge_runAbProbe(JNIEnv *env, jobject thiz, jstring target_url, jint rounds) {
+Java_dev_skymux_engine_SkyMuxBridge_pageTimes(JNIEnv *env, jobject thiz, jint rounds) {
     (void)thiz;
-    const char *url_cstr = NULL;
-    if (target_url != NULL) {
-        url_cstr = (*env)->GetStringUTFChars(env, target_url, NULL);
-        if (!url_cstr) return NULL;
-    }
-    uint32_t safe_rounds = rounds > 0 ? (uint32_t)rounds : 0u;
-    char *json = skymux_run_ab_probe(url_cstr, safe_rounds);
-    if (url_cstr != NULL) {
-        (*env)->ReleaseStringUTFChars(env, target_url, url_cstr);
-    }
+    char *json = skymux_page_times(rounds > 0 ? (uint32_t)rounds : 1u);
     if (!json) return NULL;
     jstring out = (*env)->NewStringUTF(env, json);
     skymux_free_string(json);
@@ -171,11 +162,6 @@ static jint with_folder(JNIEnv *env, jstring dir, jstring text,
     return rc;
 }
 
-/* Everything that someone asked for, in one file. */
-static int32_t send_all_pages(const char *dir, const char *path) {
-    return skymux_send_pages(dir, NULL, path);
-}
-
 JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_isPageSaved(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
@@ -192,40 +178,6 @@ JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_removeSavedPage(JNIEnv *env, jobject thiz, jstring dir, jstring url) {
     (void)thiz;
     return with_folder(env, dir, url, skymux_remove_saved_page);
-}
-
-JNIEXPORT jint JNICALL
-Java_dev_skymux_engine_SkyMuxBridge_sendPages(JNIEnv *env, jobject thiz, jstring dir, jstring url, jstring path) {
-    (void)thiz;
-    if (!url) return with_folder(env, dir, path, send_all_pages);
-    jint rc = -1;
-    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
-    const char *c_url = c_dir ? (*env)->GetStringUTFChars(env, url, NULL) : NULL;
-    const char *c_path = c_url ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
-    if (c_path) {
-        rc = (jint)skymux_send_pages(c_dir, c_url, c_path);
-        (*env)->ReleaseStringUTFChars(env, path, c_path);
-    }
-    if (c_url) (*env)->ReleaseStringUTFChars(env, url, c_url);
-    if (c_dir) (*env)->ReleaseStringUTFChars(env, dir, c_dir);
-    return rc;
-}
-
-JNIEXPORT jstring JNICALL
-Java_dev_skymux_engine_SkyMuxBridge_receivePages(JNIEnv *env, jobject thiz, jstring dir, jstring path) {
-    (void)thiz;
-    char *json = NULL;
-    const char *c_dir = (*env)->GetStringUTFChars(env, dir, NULL);
-    const char *c_path = c_dir ? (*env)->GetStringUTFChars(env, path, NULL) : NULL;
-    if (c_path) {
-        json = skymux_receive_pages(c_dir, c_path);
-        (*env)->ReleaseStringUTFChars(env, path, c_path);
-    }
-    if (c_dir) (*env)->ReleaseStringUTFChars(env, dir, c_dir);
-    if (!json) return NULL;
-    jstring out = (*env)->NewStringUTF(env, json);
-    skymux_free_string(json);
-    return out;
 }
 
 JNIEXPORT void JNICALL
@@ -264,6 +216,17 @@ Java_dev_skymux_engine_SkyMuxBridge_useExtraNetwork(JNIEnv *env, jobject thiz, j
     if (!options) return -1;
     int32_t rc = skymux_use_extra_network(options);
     (*env)->ReleaseStringUTFChars(env, options_json, options);
+    return (jint)rc;
+}
+
+JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_useDnsServers(JNIEnv *env, jobject thiz, jstring servers_json) {
+    (void)thiz;
+    if (!servers_json) return -1;
+    const char *servers = (*env)->GetStringUTFChars(env, servers_json, NULL);
+    if (!servers) return -1;
+    int32_t rc = skymux_use_dns_servers(servers);
+    (*env)->ReleaseStringUTFChars(env, servers_json, servers);
     return (jint)rc;
 }
 

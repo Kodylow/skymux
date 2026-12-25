@@ -1,12 +1,11 @@
 //! Loads the parts of a page through the relay's egress policy.
 
 use crate::cores::CpuShare;
-use crate::edge::OriginFetcher;
+use crate::fetcher::{OriginFetcher, WebRequest};
 use crate::owner::Owner;
 use crate::places::Place;
 use bytes::Bytes;
 use skymux_net::{EgressPolicy, Head};
-use skymux_proto::EdgeRequest;
 use std::io::Read;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -24,35 +23,50 @@ const MAX_UNPACKED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_LARGE_BYTES: usize = 16 * 1024 * 1024;
 static LARGE_FILE: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
+/// What to do with an answer that came compressed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Unpacking {
+    AtOnce,
+    /// It may be a large file, when no other large one is held.
+    ForScript,
+    /// It waits for a core as it came, which can be a thousandth of its size.
+    InWork,
+}
+
 #[derive(Clone)]
 pub(super) struct Response {
     pub(super) status: u16,
     pub(super) head: Head,
     pub(super) body: Bytes,
+    is_packed: bool,
     /// Held for as long as the relay holds a large file.
     _large: Option<Arc<OwnedSemaphorePermit>>,
 }
 
 impl Response {
-    /// `None` when it is not a response, or its body unpacks to more than `max_bytes`. A script's
-    /// answer may be larger, when no other large one is held.
+    /// `None` when it is not a response, or its body unpacks to more than `max_bytes`.
     async fn parse(
         raw: &Bytes,
         max_bytes: usize,
-        is_for_script: bool,
+        unpacking: Unpacking,
         cpu: &CpuShare,
     ) -> Option<Self> {
         let mut large = None;
+        let mut is_packed = false;
         let head = Head::parse(raw)?;
         let packed = raw.slice(head.body_start()..);
         let packing = head.header("content-encoding").unwrap_or("identity");
         let body = match &*packing.to_ascii_lowercase() {
             _ if packed.is_empty() => packed,
             "identity" | "" => packed,
+            "gzip" | "x-gzip" if unpacking == Unpacking::InWork => {
+                is_packed = true;
+                packed
+            }
             "gzip" | "x-gzip" => {
                 let again = packed.clone();
                 match cpu.run(move || unpack(&packed, max_bytes)).await? {
-                    None if is_for_script => {
+                    None if unpacking == Unpacking::ForScript => {
                         large = Some(LARGE_FILE.clone().acquire_owned().await.ok()?);
                         cpu.run(move || unpack(&again, MAX_LARGE_BYTES)).await??
                     }
@@ -65,8 +79,18 @@ impl Response {
             status: head.status()?,
             head,
             body,
+            is_packed,
             _large: large.map(Arc::new),
         })
+    }
+
+    /// The body of a picture. Takes long, so call it on a core of its own.
+    pub(super) fn into_picture(self) -> Option<Bytes> {
+        if self.is_packed {
+            unpack(&self.body, MAX_UNPACKED_BYTES)
+        } else {
+            Some(self.body)
+        }
     }
 
     pub(super) fn header(&self, name: &str) -> &str {
@@ -150,14 +174,19 @@ impl Loader {
     }
 
     /// Load `url`, following redirects. Returns the final URL, or a sentence for the reader.
-    pub(super) async fn load(
+    pub(super) async fn load(&self, url: Url, max_bytes: usize) -> Result<(Url, Response), String> {
+        self.follow(url, max_bytes, Unpacking::AtOnce).await
+    }
+
+    async fn follow(
         &self,
         mut url: Url,
         max_bytes: usize,
+        unpacking: Unpacking,
     ) -> Result<(Url, Response), String> {
         for _ in 0..=MAX_REDIRECTS {
             let headers = self.headers.clone();
-            let resp = self.request("GET", &mut url, headers, Vec::new(), max_bytes, false);
+            let resp = self.request("GET", &mut url, headers, Vec::new(), max_bytes, unpacking);
             let resp = resp.await?;
             let to = resp.header("location");
             if !matches!(resp.status, 301 | 302 | 303 | 307 | 308) || to.is_empty() {
@@ -178,14 +207,11 @@ impl Loader {
         headers: Vec<(String, String)>,
         body: Vec<u8>,
         max_bytes: usize,
-        is_for_script: bool,
+        unpacking: Unpacking,
     ) -> Result<Response, String> {
         url.set_fragment(None);
         prefer_allowed_port(url, &self.origin.config.egress_policy);
-        if self.origin.config.https_only && url.scheme() != "https" {
-            return Err("The site is not encrypted, so SkyMux does not load it here.".to_string());
-        }
-        let req = EdgeRequest {
+        let req = WebRequest {
             method: method.to_string(),
             url: url.to_string(),
             headers,
@@ -207,7 +233,7 @@ impl Loader {
             .to_string()
         })?;
         let max_bytes = max_bytes.min(MAX_UNPACKED_BYTES);
-        let resp = Response::parse(&raw, max_bytes, is_for_script, &self.cpu).await;
+        let resp = Response::parse(&raw, max_bytes, unpacking, &self.cpu).await;
         resp.ok_or("The site sent an unreadable answer.".to_string())
     }
 
@@ -226,10 +252,12 @@ impl Loader {
         public
     }
 
-    /// The same loader for one load that has a `place`.
-    pub(super) fn at(mut self, place: Arc<Place>) -> Self {
+    /// Load a picture, which has a `place` and is unpacked by [`Response::into_picture`].
+    pub(super) async fn load_picture(mut self, url: Url, place: Arc<Place>) -> Option<Response> {
         self.place = Some(place);
-        self
+        let load = self.follow(url, usize::MAX, Unpacking::InWork);
+        let (_, resp) = tokio::time::timeout(PART_TIMEOUT, load).await.ok()?.ok()?;
+        (resp.status == 200).then_some(resp)
     }
 
     /// Load something the page can do without.
@@ -267,7 +295,7 @@ impl Loader {
             headers,
             wanted.body,
             usize::MAX,
-            true,
+            Unpacking::ForScript,
         );
         tokio::time::timeout(PART_TIMEOUT, load).await.ok()?.ok()
     }

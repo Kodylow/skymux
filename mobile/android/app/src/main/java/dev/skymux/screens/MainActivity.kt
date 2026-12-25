@@ -21,6 +21,7 @@ import android.widget.TextView
 import dev.skymux.BuildConfig
 import dev.skymux.R
 import dev.skymux.background.Components
+import dev.skymux.background.FlightAlarm
 import dev.skymux.background.FlightAssist
 import dev.skymux.engine.EngineStatus
 import dev.skymux.engine.VpnState
@@ -40,8 +41,6 @@ import dev.skymux.state.PageCheck
 import dev.skymux.state.Pages
 import dev.skymux.state.SavedPages
 import dev.skymux.state.SetupLink
-import dev.skymux.state.TripStore
-import dev.skymux.state.TripWords
 import dev.skymux.state.isSkyMuxServer
 import dev.skymux.state.savedServerName
 
@@ -89,13 +88,10 @@ class MainActivity : Page() {
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
-        onTap(R.id.flight_day_row) { open(FlightDayActivity::class.java) }
         onTap(R.id.fix_row) { open(FixActivity::class.java) }
-        onTap(R.id.speed_row) { open(SpeedCheckActivity::class.java) }
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.express_row) { open(SavedPagesActivity::class.java) }
         onTap(R.id.browse_row) { open(BrowserActivity::class.java) }
-        onTap(R.id.last_trip) { open(TripActivity::class.java) }
         onTap(R.id.details_row) { open(DetailsActivity::class.java) }
         onTap(R.id.crash_report) { open(ReportActivity::class.java) }
         onTap(R.id.crash_dismiss) {
@@ -133,6 +129,9 @@ class MainActivity : Page() {
         if (prefs.shakeToReport) shake.start()
         showCrash()
         showPlace()
+        FlightAssist.forgetEnded(this)
+        // The person is most likely back from the sign-in page.
+        if (FlightMemory.isWaitingForSignIn(this)) FlightAlarm.checkNow(this)
         BoostSetup.listen(this) { if (it == BoostSetup.State.Done) boostIsReady() }
         // Someone who paid and then came straight here should not have to find the right screen.
         if (store.hasPendingAnonCode()) BoostSetup.checkPurchase(this, quiet = true)
@@ -246,9 +245,6 @@ class MainActivity : Page() {
 
         findViewById<TextView>(R.id.state_title).setTextOrHide(getString(state.title))
         findViewById<TextView>(R.id.state_text).setTextOrHide(getString(state.text))
-        findViewById<TextView>(R.id.last_trip).setTextOrHide(
-            if (state == HomeState.OFF) TripStore(this).last()?.let { TripWords(this, it).line } else null,
-        )
         findViewById<ImageView>(R.id.state_icon).apply {
             show(state.icon != 0)
             if (state.icon != 0) setImageResource(state.icon)

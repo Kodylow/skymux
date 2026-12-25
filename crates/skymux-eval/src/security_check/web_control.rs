@@ -1,25 +1,17 @@
-//! Control server web hardening, LAN proxy auth, and CLI secret hygiene checks (SEC 10–14).
+//! Control server web hardening, closed listeners, and CLI secret hygiene checks (SEC 10–14).
 
 use super::tools::{send_raw_http, skymux_cmd};
 use super::transport::OpenRelayHandles;
-use crate::children::ChildGuard;
-use crate::{free_port, wait_port};
+use crate::free_port;
 use anyhow::{ensure, Result};
 use std::path::Path;
-use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
 
 pub(super) async fn run_web_control_checks(
     exe: &Path,
     td_path: &Path,
-    pki_good: &Path,
-    origin_ca_crt: &Path,
-    oport: u16,
     handles: &OpenRelayHandles,
-    procs: &mut ChildGuard,
 ) -> Result<()> {
-    let open_port = handles.open_port;
     let http_ok = handles.http_ok;
     let ctrl_ok = handles.ctrl_ok;
 
@@ -52,14 +44,14 @@ pub(super) async fn run_web_control_checks(
     let csrf_origin = send_raw_http(
         ctrl_ok,
         format!(
-            "POST /diagnostics/probe HTTP/1.1\r\nHost: 127.0.0.1:{ctrl_ok}\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n"
+            "GET /diagnostics/bundle HTTP/1.1\r\nHost: 127.0.0.1:{ctrl_ok}\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n"
         )
         .as_bytes(),
     )
     .await?;
     ensure!(
         csrf_origin.starts_with("HTTP/1.1 403 "),
-        "expected 403 for cross-origin POST, got: {}",
+        "expected 403 for a cross-origin request, got: {}",
         csrf_origin.lines().next().unwrap_or("")
     );
 
@@ -124,137 +116,28 @@ pub(super) async fn run_web_control_checks(
     );
     println!("SEC 12 (control server per-IP 429 rate limiting): PASS");
 
-    // --- Check 13: Authenticated LAN proxy enforcement (SOCKS5 RFC 1929 & HTTP 407) ---
-    let lan_socks = free_port()?;
-    let lan_http = free_port()?;
-    let lan_ctrl = free_port()?;
-    let lan_auth_file = td_path.join("lan_proxy.auth");
-    std::fs::write(&lan_auth_file, "cabin:XyZ987654321CabinSecretToken!\n")?;
-    let lan_ctrl_tok_file = td_path.join("lan_ctrl.tok");
-    std::fs::write(&lan_ctrl_tok_file, "ControlSecretTokenForLanShareTest99\n")?;
-
-    let cli_lan = skymux_cmd(exe)
-        .args([
-            "connect",
-            "--relay",
-            &format!("127.0.0.1:{open_port}"),
-            "--server-name",
-            "localhost",
-            "--ca-cert",
-            &pki_good.join("ca.crt").to_string_lossy(),
-            "--cert",
-            &pki_good.join("client.crt").to_string_lossy(),
-            "--key",
-            &pki_good.join("client.key").to_string_lossy(),
-            "--carriers",
-            "2",
-            "--lan-share",
-            "--socks-listen",
-            &format!("127.0.0.1:{lan_socks}"),
-            "--http-listen",
-            &format!("127.0.0.1:{lan_http}"),
-            "--control-listen",
-            &format!("127.0.0.1:{lan_ctrl}"),
-            "--proxy-auth-file",
-            &lan_auth_file.to_string_lossy(),
-            "--control-auth-token-file",
-            &lan_ctrl_tok_file.to_string_lossy(),
-            "--control-tls-cert",
-            &pki_good.join("relay.crt").to_string_lossy(),
-            "--control-tls-key",
-            &pki_good.join("relay.key").to_string_lossy(),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    procs.0.push(cli_lan);
-    ensure!(
-        wait_port(lan_socks, Duration::from_secs(8)).await
-            && wait_port(lan_http, Duration::from_secs(8)).await,
-        "LAN-share client did not start"
-    );
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    // Unauthenticated SOCKS5 & HTTP CONNECT must fail.
-    for (label, proxy) in [
-        ("unauth SOCKS5", format!("socks5h://127.0.0.1:{lan_socks}")),
-        (
-            "wrong-pass SOCKS5",
-            format!("socks5h://cabin:wrong@127.0.0.1:{lan_socks}"),
-        ),
-        ("unauth HTTP", format!("http://127.0.0.1:{lan_http}")),
-        (
-            "wrong-pass HTTP",
-            format!("http://cabin:wrong@127.0.0.1:{lan_http}"),
-        ),
-    ] {
-        let out = Command::new("curl")
-            .args([
-                "-sS",
-                "--noproxy",
-                "",
-                "--cacert",
-                &origin_ca_crt.to_string_lossy(),
-                "--max-time",
-                "5",
-                "--proxy",
-                &proxy,
-                &format!("https://127.0.0.1:{oport}/api"),
-            ])
-            .output()
-            .await?;
-        ensure!(!out.status.success(), "FAIL: LAN proxy allowed {label}!");
-    }
-
-    // Direct HTTP CONNECT without Proxy-Authorization must return 407.
-    let lan_407 = send_raw_http(
-        lan_http,
-        format!("CONNECT 127.0.0.1:{oport} HTTP/1.1\r\nHost: 127.0.0.1:{oport}\r\n\r\n").as_bytes(),
-    )
-    .await?;
-    ensure!(
-        lan_407.starts_with("HTTP/1.1 407 ") && lan_407.contains("Proxy-Authenticate: Basic"),
-        "expected 407 Proxy Authentication Required, got: {}",
-        lan_407.lines().next().unwrap_or("")
-    );
-
-    // Authenticated SOCKS5 (RFC 1929) & HTTP CONNECT must succeed E2E TLS.
-    for (label, proxy) in [
-        (
-            "auth SOCKS5",
-            format!("socks5h://cabin:XyZ987654321CabinSecretToken!@127.0.0.1:{lan_socks}"),
-        ),
-        (
-            "auth HTTP CONNECT",
-            format!("http://cabin:XyZ987654321CabinSecretToken!@127.0.0.1:{lan_http}"),
-        ),
-    ] {
-        let out = Command::new("curl")
-            .args([
-                "-sS",
-                "--noproxy",
-                "",
-                "--cacert",
-                &origin_ca_crt.to_string_lossy(),
-                "--max-time",
-                "5",
-                "--proxy",
-                &proxy,
-                &format!("https://127.0.0.1:{oport}/api"),
-            ])
-            .output()
-            .await?;
+    // --- Check 13: Nothing that other devices could reach ---
+    for flag in ["--socks-listen", "--http-listen", "--control-listen"] {
+        let open_to_all = format!("0.0.0.0:{}", free_port()?);
+        let mut args = vec!["connect", "--direct"];
+        for other in ["--socks-listen", "--http-listen", "--control-listen"] {
+            args.extend([
+                other,
+                if other == flag {
+                    &open_to_all
+                } else {
+                    "127.0.0.1:0"
+                },
+            ]);
+        }
+        let run = skymux_cmd(exe).args(&args).kill_on_drop(true).output();
+        let out = tokio::time::timeout(Duration::from_secs(8), run).await;
         ensure!(
-            out.status.success(),
-            "{label} failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        ensure!(
-            String::from_utf8_lossy(&out.stdout).contains(r#""origin":"api""#),
-            "unexpected body over {label}"
+            out.is_ok_and(|o| o.is_ok_and(|o| !o.status.success())),
+            "FAIL: skymux connect opened {flag} to other devices"
         );
     }
-    println!("SEC 13 (LAN proxy auth: SOCKS5 RFC 1929 & HTTP 407): PASS");
+    println!("SEC 13 (no listener that other devices can reach): PASS");
 
     // --- Check 14: CLI secret hygiene (--auth-token-file, 0600 pairing bundle, networksetup flag injection) ---
     let tok_file = td_path.join("pair_tok.txt");

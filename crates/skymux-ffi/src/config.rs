@@ -40,11 +40,7 @@ pub(crate) struct FfiConfig {
     #[serde(default = "default_http")]
     pub(crate) http_listen: String,
     #[serde(default)]
-    pub(crate) accel_listen: Option<String>,
-    #[serde(default)]
     pub(crate) control_listen: Option<String>,
-    #[serde(default)]
-    pub(crate) control_auth_token: Option<String>,
     #[serde(default)]
     pub(crate) direct_sites: Vec<String>,
     #[serde(default)]
@@ -60,9 +56,6 @@ impl Drop for FfiConfig {
         if let Some(ref mut token) = self.auth_token {
             token.zeroize();
         }
-        if let Some(ref mut token) = self.control_auth_token {
-            token.zeroize();
-        }
     }
 }
 
@@ -72,6 +65,14 @@ impl Drop for FfiConfig {
 pub(crate) struct TunOptions {
     pub(crate) mtu: usize,
     pub(crate) dns_servers: Vec<IpAddr>,
+}
+
+/// Where DNS servers listen.
+const DNS_PORT: u16 = 53;
+
+pub(crate) fn dns_servers(addresses: Vec<IpAddr>) -> Vec<SocketAddr> {
+    let at = |ip| SocketAddr::new(ip, DNS_PORT);
+    addresses.into_iter().map(at).collect()
 }
 
 pub(crate) fn parse_tun_options(json: &str) -> anyhow::Result<TunOptions> {
@@ -165,9 +166,6 @@ impl FfiConfig {
     fn validate_listeners(&self) -> anyhow::Result<()> {
         validate_loopback_listen("socks_listen", &self.socks_listen)?;
         validate_loopback_listen("http_listen", &self.http_listen)?;
-        if let Some(ref accel) = self.accel_listen {
-            validate_loopback_listen("accel_listen", accel)?;
-        }
         if let Some(ref ctrl) = self.control_listen {
             validate_loopback_listen("control_listen", ctrl)?;
         }
@@ -199,7 +197,6 @@ impl FfiConfig {
         let listen = ClientListenConfig {
             socks_listen: self.socks_listen.clone(),
             http_listen: self.http_listen.clone(),
-            accel_listen: self.accel_listen.take(),
             control_listen: self.control_listen.take(),
             http_falls_back: true,
             // One wrong entry must not leave a phone without SkyMux. Its site stays on the relay.
@@ -213,11 +210,6 @@ impl FfiConfig {
                 share: self.share_learning,
                 ..LearningConfig::default()
             },
-            control_auth_token: self
-                .control_auth_token
-                .take()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty()),
             ..ClientListenConfig::default()
         };
         if self.is_direct() {
@@ -324,8 +316,7 @@ mod tests {
         let mut cfg: FfiConfig = serde_json::from_str(
             r#"{
                 "relay": "wss://relay.example.com/ws",
-                "auth_token": "super-secret-relay-token",
-                "control_auth_token": "super-secret-control-token"
+                "auth_token": "super-secret-relay-token"
             }"#,
         )
         .unwrap();

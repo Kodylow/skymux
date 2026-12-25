@@ -22,7 +22,7 @@ cargo build --release --bin skymux --bin skymux-dev
 ./target/release/skymux-dev replit-run
 ```
 
-This starts a relay, a client and a simulated satellite link, then serves the dashboard at <http://127.0.0.1:5000/flight-deck>.
+This starts a relay with its website at <http://127.0.0.1:5000>. To see what SkyMux gains on a simulated satellite link, run `./target/release/skymux-dev eval-geo`.
 
 ## Apps
 
@@ -47,7 +47,7 @@ To test the browser extension, run `node --test extension/test/*.test.mjs`. It n
 | `crates/skymux-core` | Carriers, scheduling, freeze detection |
 | `crates/skymux-relay` | Relay and pairing codes |
 | `crates/skymux-service` | Website, passes, payments and problem reports |
-| `crates/skymux-client` | Local proxy, Direct Mode, dashboard |
+| `crates/skymux-client` | Local proxy, Direct Mode, status page |
 | `crates/skymux-cli` | The `skymux` command |
 | `crates/skymux-home` | `skymux-home`, for a home's router |
 | `crates/skymux-tun` | Android VPN packets, DNS and UDP |

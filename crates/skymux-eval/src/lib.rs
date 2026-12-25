@@ -1,15 +1,14 @@
 pub mod bench;
 pub(crate) mod children;
 pub(crate) mod curl;
-pub mod fake_enclave;
 pub mod ffi_check;
 pub mod geo_sim;
 pub mod layers;
 pub mod load;
 pub mod origin_fixtures;
 pub mod perf;
-pub mod preview;
 pub mod recorded;
+pub mod replit;
 pub mod security_check;
 pub mod wifi_fixture;
 

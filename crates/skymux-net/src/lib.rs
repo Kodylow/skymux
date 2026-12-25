@@ -1,9 +1,8 @@
 //! Networking that knows nothing about tunnels: which destinations are allowed, which
-//! addresses may hold a secret, rate limits, TLS, certificate pinning, checking sealed servers,
-//! socket tuning, the limit on open files and reading HTTP headers.
+//! addresses may hold a secret, rate limits, TLS, certificate pinning, socket tuning,
+//! the limit on open files and reading HTTP headers.
 
 mod addresses;
-mod attestation;
 mod crowd;
 mod device_network;
 mod egress;
@@ -19,9 +18,6 @@ mod tls;
 mod wifi;
 
 pub use addresses::{looks_private, read_address, read_search, relay_address, Address};
-pub use attestation::{
-    AttestationError, EnclaveImage, EnclaveTrust, Measurement, MAX_ATTESTATION_BYTES,
-};
 pub use crowd::{CrowdStream, CrowdWatch};
 pub use device_network::DeviceNetwork;
 pub use egress::{EgressPolicy, SMTP_RELAY_PORT};

@@ -1,7 +1,7 @@
 //! What one check measured. Everything the verdict rests on is in here, so a saved check can be
 //! judged again without a network.
 
-use crate::wifi_hop::RadioInfo;
+use crate::radio_info::RadioInfo;
 use serde::{Deserialize, Serialize};
 
 /// Where the packets of a [`Track`] turn round.

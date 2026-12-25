@@ -44,7 +44,7 @@ async fn explain_beside(control: &str, err: Error, listens: &[(&str, &str)]) -> 
             ErrorKind::AddrInUse => {
                 if running_status(control).await.is_some() {
                     return anyhow!(
-                        "SkyMux is already on. Turn that one off first, or see how it is doing with `skymux doctor`"
+                        "SkyMux is already on. Turn that one off first, or see how it is doing with `skymux fix --setup-only`"
                     );
                 }
                 anyhow!("another app is using {addr}. Quit it, or choose another port with {flag}")

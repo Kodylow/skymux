@@ -43,6 +43,7 @@ use self::link::Acked;
 use self::networks::Networks;
 use self::out_stream::{Kind, Opening, OutStream};
 use self::schedule::State;
+use crate::budget::{Held, Part};
 use crate::flow::ByteQueue;
 use crate::frame::{Arrived, Frame, FrameType, Network, Purpose, HEADER_LEN};
 use crate::slots::{Key, Slots};
@@ -91,6 +92,11 @@ pub struct Outbox {
 impl Outbox {
     /// With `pages_first` unset, streams take turns however much they sent.
     pub fn new(max_memory: usize, pages_first: bool) -> Arc<Self> {
+        Self::sharing(max_memory, pages_first, None)
+    }
+
+    /// The same for one of many sessions, whose memory also counts toward `part`.
+    pub fn sharing(max_memory: usize, pages_first: bool, part: Option<Arc<Part>>) -> Arc<Self> {
         let started = Instant::now();
         Arc::new(Self {
             state: Mutex::new(State {
@@ -106,7 +112,7 @@ impl Outbox {
                 asked_at: None,
                 held_since: None,
                 networks: Networks::new(started),
-                memory: 0,
+                memory: Held::new(part),
                 rescued: 0,
                 call_changes: 0,
                 tuned: Default::default(),
@@ -263,7 +269,7 @@ impl Outbox {
 
     /// Bytes of streams kept until the other end acknowledges them.
     pub fn memory(&self) -> usize {
-        self.lock().memory
+        self.lock().memory.amount()
     }
 
     /// Whether something went out at least `limit` ago and was not acknowledged since.
@@ -471,7 +477,8 @@ impl SendHalf {
                 .await;
             let full = {
                 let st = self.outbox.lock();
-                st.memory >= self.outbox.max_memory && st.streams.contains(self.key)
+                let full = st.memory.amount() >= self.outbox.max_memory || st.memory.is_full();
+                full && st.streams.contains(self.key)
             };
             if !full {
                 return;
@@ -514,7 +521,7 @@ impl SendHalf {
         if stream.queue.len() == 0 && stream.last_sent.elapsed() >= QUIET {
             stream.recent = 0;
         }
-        st.memory += bytes.len();
+        st.memory.add(bytes.len());
         stream.queue.push(bytes);
         st.schedule(self.key);
         Ok(())
@@ -562,7 +569,7 @@ impl SendHalf {
     pub fn close(&self) {
         let mut st = self.outbox.lock();
         if let Some(stream) = st.streams.remove(self.key) {
-            st.memory -= stream.queue.len();
+            st.memory.give_back(stream.queue.len());
         }
         drop(st);
         self.changed.notify_waiters();

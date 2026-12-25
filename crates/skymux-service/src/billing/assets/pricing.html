@@ -60,10 +60,10 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <button id="cancel" class="btn" type="button" hidden></button></form>
 <section class="qa">
 <h2>Questions</h2>
-<details><summary>Will everything be faster?</summary><p>No. Large downloads take as long or longer.</p></details>
+<details><summary>Will everything be faster?</summary><p>No. Large downloads take as long or longer. After 20 GB in 24 hours, Boost slows to 2 Mbps.</p></details>
 <details><summary>How do I cancel Monthly?</summary><p>Check your pass code above, then Cancel subscription.</p></details>
 <details><summary>What if I lose my pass code?</summary><p>The app shows it under Boost. We cannot recover it.</p></details>
-<details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, its type and dates, and the Stripe reference of your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read https pages.</p></details>
+<details><summary>What do you store about me?</summary><p>A scrambled copy of your pass code, its type and dates, and the Stripe reference of your payment. We do not store your name, email or card. With Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read https pages.</p></details>
 <details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux/blob/main/deploy/README.md">Setup guide</a></p></details>
 </section>
 </main>
@@ -94,7 +94,6 @@ function note(kind, text) {
   n.scrollIntoView({ block: 'nearest' });
 }
 
-// Stripe's prices.
 api('plans').then(d => {
   if (!d.ok || !d.plans?.length) return;
   const by = {};
@@ -115,7 +114,7 @@ const openLink = c => /Android/.test(navigator.userAgent) ? 'skymux://activate?c
 for (const b of document.querySelectorAll('[data-tier]')) {
   const label = b.textContent;
   const reset = () => { b.textContent = label; b.removeAttribute('aria-busy'); };
-  addEventListener('pageshow', reset); // Back from Stripe
+  addEventListener('pageshow', reset);
   b.onclick = async () => {
     if (b.getAttribute('aria-busy')) return;
     b.setAttribute('aria-busy', 'true');
@@ -148,7 +147,7 @@ async function show(c, asked) {
 }
 $('have').onsubmit = async e => {
   e.preventDefault();
-  const typed = $('code').value.trim(), says = $('codeSays');
+  const typed = $('code').value.trim().replace(/\s+/g, '-'), says = $('codeSays');
   $('cancel').hidden = true;
   says.textContent = okCode(typed) ? 'Checking…' : 'Not a whole code. After SKYMUX- come 8 groups of 4, only 0 to 9 and A to F.';
   says.scrollIntoView({ block: 'nearest' });

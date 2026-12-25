@@ -9,7 +9,7 @@ mod result;
 pub(crate) mod speed;
 pub mod store;
 mod summary;
-mod targets;
+pub(crate) mod targets;
 
 pub use packets::{PacketRun, UdpCheck};
 pub use ports::{PortCheck, PortResult};

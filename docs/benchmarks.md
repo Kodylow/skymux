@@ -24,7 +24,7 @@ What this does not show:
 
 - It is a simulator. Nothing here was measured on a plane, and the loss rate is an assumption. [Recordings from planes](#real-websites-over-recorded-connections) lost far less.
 - SkyMux does not make downloads faster in general. The relay was ahead on a clean link and behind on one that loses packets.
-- A download is lost if its connection freezes. In all three tries it stopped with an error about 7 seconds later. New requests carried on.
+- What a frozen connection does to a download has improved since. Measured again on 25 December 2026 at commit `8690203`, all three downloads finished although their connection froze 3 seconds in. With two of eight connections frozen, new requests got their first reply after 1.2 seconds.
 - Browsers often keep connections open or start spare ones, so they gain less than this test, which opens a new connection each time.
 - Eight downloads at once, with each connection limited to 2.5 Mbps, ran at 3.1 to 8.9 Mbps through a relay and a steady 6.7 without one.
 
@@ -387,7 +387,6 @@ On a link that adds 600 ms per round trip, a letter typed in `skymux run ssh` sh
 | Direct Mode, first visit | 1,850, 1,849, 1,840 ms |
 | Relay, website encryption untouched | 1,233, 1,222, 1,241 ms |
 | Relay, after two connections freeze | 1,222, 1,234, 1,222 ms |
-| Edge mode, where the relay can read the request | 610, 625, 615 ms |
 
 All requests succeeded. The command does not report a failure when some don't, so check that every `ok` says `4/4`.
 

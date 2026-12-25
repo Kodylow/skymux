@@ -17,7 +17,7 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 /// How long everything else waits: transfers, and connections that nobody is using. The relay gives
 /// up on them after as long.
 const CUT_OFF_LIMIT: Duration = Duration::from_secs(900);
-/// Hedged requests need two carriers that answer.
+/// How many carriers have to answer, so that losing one more leaves another.
 const MIN_ANSWERING: usize = 2;
 /// Between pings on an extra network that nothing else is on.
 const EXTRA_HEARTBEAT: Duration = Duration::from_secs(20);
@@ -172,7 +172,7 @@ impl CarrierPool {
         let mut finished = Vec::new();
         for c in self.draining.lock().await.iter() {
             let recovered = c.load.lock().await.pending_ping_sent.is_none();
-            if recovered && c.edge_requests.lock().await.is_empty() {
+            if recovered {
                 finished.push(c.clone());
             }
         }
