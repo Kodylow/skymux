@@ -292,6 +292,7 @@ class SkyMuxVpnService : VpnService() {
         trip.engineStarted()
         VpnState.current = VpnState.State.CONNECTED
         AppPrefs(this).endedOn = true
+        FlightAlarm.reviveWhenGone(this)
         VpnState.lastError = null
         // Without a relay, nothing could put the two networks together.
         if (!isDirectMode) mobileData.engineStarted()
@@ -319,6 +320,7 @@ class SkyMuxVpnService : VpnService() {
     private fun stopSkyMux(clearError: Boolean) {
         stopping.set(true)
         AppPrefs(this).endedOn = false
+        FlightAlarm.stopReviving(this)
         trip.stop()
         mobileData.engineStopping()
         try {

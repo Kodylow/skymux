@@ -66,7 +66,11 @@ class FlightCheckService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
         thread(name = "flight-check") {
             try {
-                FlightWatch.check(applicationContext)
+                if (params.jobId == FlightAlarm.JOB_REVIVE) {
+                    FlightAssist.revive(applicationContext)
+                } else {
+                    FlightWatch.check(applicationContext)
+                }
             } catch (e: Exception) {
                 AppLogBuffer.log("FLIGHT", "check failed: ${e.javaClass.simpleName}: ${e.message}")
             } finally {
@@ -90,9 +94,7 @@ class FlightReceiver : BroadcastReceiver() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 FlightAlarm.rearmAfterRestart(context)
                 // An update ends the app, and Android doesn't start it again.
-                if (AppPrefs(context).endedOn && !VpnState.isOn) {
-                    FlightAssist.start(context, FlightMemory.wasAutomatic(context))
-                }
+                FlightAssist.revive(context, afterUpdate = true)
             }
             Components.ACTION_FLIGHT_DISMISSED -> FlightMemory.snoozeFlight(context)
             Components.ACTION_SATELLITE_DISMISSED -> FlightMemory.snoozeSatellite(context, dismissed = true)
