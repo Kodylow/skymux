@@ -480,8 +480,9 @@ The path must not get around an airline's block on calls (`Proof` in `skymux-tun
 that begin with STUN, as call apps do, use the relay at all. Their first datagrams go out both ways, and
 what the relay brings counts only after an answer came directly. Servers on the usual ports of call
 apps must each answer directly. From then on, one question goes out directly every 5 seconds, and the
-call leaves the relay after 5 of them in a row stay unanswered. After a change of network it starts over
-directly. Three gaps remain. The other person's phone often can't answer directly, because its router
+call leaves the relay after 5 of them in a row stay unanswered. They don't count while the relay has
+been silent for 3 seconds too, because then the whole network is gone and nothing gets around anything.
+After a change of network it starts over directly. Three gaps remain. The other person's phone often can't answer directly, because its router
 expects only the relay, so the server where the two met has to stand in for it. A server
 that ignores SkyMux's own questions is checked only while the app asks it something. And a network
 that recognizes calls only by the amount of sound and pictures sees too little of them. This is a promise

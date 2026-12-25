@@ -145,6 +145,11 @@ const MAX_HELD: usize = 32;
 const CHECK_EVERY: Duration = Duration::from_secs(5);
 /// Questions in a row that may stay without a direct answer. On the worst links one in eight does.
 const MAX_UNANSWERED: u32 = 5;
+/// When silence of the relay makes a call ask directly, to find out whether the network is gone too.
+const DOUBT: Duration = Duration::from_secs(3);
+const ASK_EVERY: Duration = Duration::from_secs(1);
+/// How long the relay may be silent if nobody answers such questions.
+const RELAY_SILENT: Duration = Duration::from_secs(5);
 /// A destination that the app has not written to for this long is no longer part of the call.
 const IN_USE: Duration = Duration::from_secs(10);
 
@@ -177,6 +182,14 @@ struct Proof {
     /// The relay has brought something.
     relay_works: bool,
     held: Vec<(SocketAddrV4, Vec<u8>)>,
+    doubt: Option<Doubt>,
+}
+
+/// The relay has been silent for a while.
+struct Doubt {
+    asked: Option<Instant>,
+    /// When the first direct answer came since then.
+    answered: Option<Instant>,
 }
 
 /// Someone the app writes to.
@@ -191,6 +204,17 @@ struct Peer {
     /// The number of SkyMux's own last question, and whether it answers those.
     own: [u8; 12],
     answers_own: bool,
+}
+
+impl Peer {
+    /// Asks for one's own address, which needs no password.
+    fn question(&mut self) -> Vec<u8> {
+        self.own = random();
+        let mut question = vec![0, 1, 0, 0];
+        question.extend(STUN_COOKIE);
+        question.extend(self.own);
+        question
+    }
 }
 
 impl Proof {
@@ -221,6 +245,8 @@ impl Proof {
         self.next_check = Some(now + CHECK_EVERY);
         let in_use = |peer: &Peer| peer.proven && now - peer.last < IN_USE;
         let any_in_use = self.peers.values().any(in_use);
+        // While the relay is silent too, the network is gone rather than closed to calls.
+        let counts = self.doubt.is_none();
         let mut questions = Vec::new();
         for (addr, peer) in &mut self.peers {
             // In a call between two phones, only the server they met at may have answered.
@@ -230,15 +256,38 @@ impl Proof {
             if peer.unanswered >= MAX_UNANSWERED {
                 return None;
             }
-            peer.own = random();
-            peer.unanswered += u32::from(peer.answers_own);
-            // A question for one's own address, which needs no password.
-            let mut question = vec![0, 1, 0, 0];
-            question.extend(STUN_COOKIE);
-            question.extend(peer.own);
-            questions.push((*addr, question));
+            peer.unanswered += u32::from(peer.answers_own && counts);
+            questions.push((*addr, peer.question()));
         }
         Some(questions)
+    }
+
+    /// Call it with how long the relay has been silent. Returns questions to ask directly, or `None`
+    /// if it is time to give up on the relay. A call can rarely change its way: the servers it goes
+    /// through know it by its address. So it stays while the network is gone too.
+    fn relay_silent(
+        &mut self,
+        silence: Duration,
+        now: Instant,
+    ) -> Option<Vec<(SocketAddrV4, Vec<u8>)>> {
+        if silence < DOUBT {
+            self.doubt = None;
+            return Some(Vec::new());
+        }
+        let doubt = self.doubt.get_or_insert(Doubt {
+            asked: None,
+            answered: None,
+        });
+        let network_works = doubt.answered.is_some_and(|at| now - at >= RELAY_TIME);
+        let due = doubt.asked.is_none_or(|at| now - at >= ASK_EVERY);
+        if due {
+            doubt.asked = Some(now);
+        }
+        if silence >= RELAY_SILENT && (network_works || !self.proven().any(|p| p.answers_own)) {
+            return None;
+        }
+        let asked = self.peers.iter_mut().filter(|(_, p)| due && p.answers_own);
+        Some(asked.map(|(addr, p)| (*addr, p.question())).collect())
     }
 
     /// Notes that something goes to `peer` through the relay. Returns whether it has to go out
@@ -265,7 +314,7 @@ impl Proof {
         let ask = is_question(data) && now - peer.asked >= CHECK_EVERY;
         if ask {
             peer.asked = now;
-            peer.unanswered += 1;
+            peer.unanswered += u32::from(self.doubt.is_none());
         }
         ask
     }
@@ -293,6 +342,9 @@ impl Proof {
             return Vec::new();
         };
         self.answered.get_or_insert(now);
+        if let Some(doubt) = &mut self.doubt {
+            doubt.answered.get_or_insert(now);
+        }
         peer.proven = true;
         peer.unanswered = 0;
         peer.answers_own |= data.get(8..STUN_HEAD) == Some(&peer.own);
@@ -395,6 +447,14 @@ async fn run_flow(
                     if traffic.relay_carries_call_to(peer) {
                         if flow.send(peer, &datagram.data) {
                             directly = proof.sending(peer, &datagram.data, last_packet);
+                            match proof.relay_silent(flow.silence(), last_packet) {
+                                Some(questions) => ask(&socket, questions).await,
+                                None => {
+                                    flow.give_up();
+                                    relayed = None;
+                                    directly = true;
+                                }
+                            }
                         } else {
                             relayed = None;
                         }
@@ -425,11 +485,7 @@ async fn run_flow(
             Event::ProofDue => {
                 let (_, proof) = relayed.as_mut().expect("it is due");
                 match proof.check(Instant::now()) {
-                    Some(questions) => {
-                        for (peer, question) in questions {
-                            let _ = socket.send_to(&question, peer).await;
-                        }
-                    }
+                    Some(questions) => ask(&socket, questions).await,
                     None => relayed = None,
                 }
             }
@@ -445,6 +501,12 @@ async fn run_flow(
                 }
             }
         }
+    }
+}
+
+async fn ask(socket: &UdpSocket, questions: Vec<(SocketAddrV4, Vec<u8>)>) {
+    for (peer, question) in questions {
+        let _ = socket.send_to(&question, peer).await;
     }
 }
 
@@ -494,6 +556,7 @@ async fn ask_one(server: IpAddr, query: &[u8]) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ops::Range;
 
     const SERVER: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(93, 184, 216, 34), 3478);
     const PERSON: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(93, 184, 216, 35), 40_000);
@@ -592,6 +655,61 @@ mod tests {
         }
         // Some servers answer only the app.
         assert_eq!(call(false, false, 99), None);
+    }
+
+    /// The relay falls silent. `network` says when questions are answered directly, in seconds after
+    /// that, and `relay_back` when the relay is heard again. Returns when the call left the relay.
+    fn silent(answers_own: bool, network: Range<u64>, relay_back: u64) -> Option<u64> {
+        let start = Instant::now();
+        let mut proof = Proof::default();
+        proof.sending(SERVER, &question(), start);
+        proof.arrived(SERVER, vec![1]);
+        proof.answered(SERVER, &question(), start);
+        if answers_own {
+            let (_, asked) = proof.check(start).unwrap().remove(0);
+            proof.answered(SERVER, &asked, start);
+        }
+        for tick in 0..100 * 5 {
+            let gone = Duration::from_millis(200 * tick);
+            let (now, second) = (start + gone, gone.as_secs());
+            let silence = if second < relay_back {
+                gone
+            } else {
+                Duration::ZERO
+            };
+            let mut questions = Vec::new();
+            if proof.due().unwrap() <= now {
+                match proof.check(now) {
+                    Some(due) => questions.extend(due),
+                    None => return Some(second),
+                }
+            }
+            match proof.relay_silent(silence, now) {
+                Some(due) => questions.extend(due),
+                None => return Some(second),
+            }
+            if answers_own && network.contains(&second) {
+                for (server, question) in questions {
+                    proof.answered(server, &question, now);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_call_stays_on_the_relay_while_the_network_is_gone_too() {
+        assert_eq!(silent(true, 8..999, 8), None);
+        assert_eq!(silent(true, 60..999, 60), None);
+        // Only the relay is gone.
+        assert_eq!(silent(true, 0..999, 999), Some(5));
+        // It didn't come back with the network.
+        assert_eq!(silent(true, 20..999, 999), Some(21));
+        // Nobody can tell.
+        assert_eq!(silent(false, 0..0, 999), Some(5));
+        // The network came back without letting calls through.
+        let left = silent(true, 0..0, 30).unwrap();
+        assert!((50..=65).contains(&left), "{left}");
     }
 
     #[test]

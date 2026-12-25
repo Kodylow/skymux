@@ -7,6 +7,12 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [Unreleased]
 
+### Fixed
+
+- On Android, with a relay that carries calls, a call through a meeting server goes on after the connection
+  was gone for 5 seconds or longer. Before, it stayed silent until the app connected anew. After about 30
+  seconds, the app itself may end the call.
+
 ### Faster
 
 - Downloads and small requests go on sooner after your connection was gone for a few seconds, as in a tunnel. In our
