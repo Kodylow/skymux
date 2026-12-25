@@ -27,12 +27,16 @@ pub(crate) struct Person {
     /// See [`Owner::person`].
     pub(crate) name: Option<String>,
     pub(crate) memory: Option<Arc<Part>>,
+    /// Counted apart from what goes to the devices. That waits when it is over the limit, but an upload
+    /// has to end, and must not because of downloads.
+    pub(crate) uploads: Option<Arc<Part>>,
     pub(crate) streams: Option<Arc<Part>>,
     pub(crate) traffic: Option<Arc<Traffic>>,
 }
 
 struct Known {
     memory: Weak<Part>,
+    uploads: Weak<Part>,
     streams: Weak<Part>,
 }
 
@@ -78,6 +82,7 @@ impl People {
             return Person {
                 name,
                 memory: Some(self.memory.part()),
+                uploads: Some(self.memory.part()),
                 streams: None,
                 traffic: None,
             };
@@ -86,20 +91,29 @@ impl People {
         let key = name.clone().unwrap_or_default();
         let traffic = self.traffic.of(&key);
         let found = known.get(&key);
-        let found = found.and_then(|k| Some((k.memory.upgrade()?, k.streams.upgrade()?)));
-        let (memory, streams) = found.unwrap_or_else(|| {
+        let found = found.and_then(|k| {
+            Some((
+                k.memory.upgrade()?,
+                k.uploads.upgrade()?,
+                k.streams.upgrade()?,
+            ))
+        });
+        let (memory, uploads, streams) = found.unwrap_or_else(|| {
             known.retain(|_, person| person.memory.strong_count() > 0);
-            let (memory, streams) = (self.memory.part(), self.streams.part());
+            let (memory, uploads) = (self.memory.part(), self.memory.part());
+            let streams = self.streams.part();
             let person = Known {
                 memory: Arc::downgrade(&memory),
+                uploads: Arc::downgrade(&uploads),
                 streams: Arc::downgrade(&streams),
             };
             known.insert(key, person);
-            (memory, streams)
+            (memory, uploads, streams)
         });
         Person {
             name,
             memory: Some(memory),
+            uploads: Some(uploads),
             streams: Some(streams),
             traffic: Some(traffic),
         }

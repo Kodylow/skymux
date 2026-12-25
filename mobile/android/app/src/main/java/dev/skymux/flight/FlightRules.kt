@@ -23,6 +23,9 @@ internal object FlightRules {
     private val LEFT_CABIN_MS = TimeUnit.MINUTES.toMillis(2)
     private val NO_NETWORK_MS = TimeUnit.MINUTES.toMillis(30)
 
+    private val SOON_MS = TimeUnit.SECONDS.toMillis(10)
+    private val SELDOM_MS = TimeUnit.MINUTES.toMillis(2)
+
     fun onWifi(mode: FlightMode, wifi: CabinWifi, isOn: Boolean, snoozed: Boolean): Action = when {
         wifi == CabinWifi.NONE || isOn || snoozed || mode == FlightMode.OFF -> Action.NOTHING
         mode == FlightMode.AUTO && wifi == CabinWifi.FLIGHT -> Action.CONNECT
@@ -38,6 +41,9 @@ internal object FlightRules {
         wifi == Wifi.OTHER || mobileInternet -> msSinceCabinWifi >= LEFT_CABIN_MS
         else -> msSinceCabinWifi >= NO_NETWORK_MS
     }
+
+    /** How long until the next look whether the sign-in is done, less often the longer it takes. */
+    fun untilNextSignInLook(msWaited: Long): Long = (msWaited / 4).coerceIn(SOON_MS, SELDOM_MS)
 
     /** An unknown flight counts as the same one, so a gap in the data never causes a repeat offer. */
     fun sameFlight(a: String?, b: String?): Boolean = a == null || b == null || a == b
