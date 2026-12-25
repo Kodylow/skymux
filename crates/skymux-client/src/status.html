@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SkyMux</title>
+<style>
+:root { color-scheme: light dark; --bg: #FAF6EB; --ink: #102742; --muted: #3D4E66; }
+@media (prefers-color-scheme: dark) { :root { --bg: #102742; --ink: #FAF6EB; --muted: #C9D8E6; } }
+body { max-width: 34rem; margin: 15vh auto; padding: 0 24px; background: var(--bg); color: var(--ink); font: 1.1rem/1.5 system-ui, sans-serif; }
+p { color: var(--muted); }
+a { color: inherit; }
+</style>
+<h1 id="state" role="status">Checking…</h1>
+<p id="detail"></p>
+<p id="express" hidden><a>Open a page in Express</a>, as one small copy from your server.</p>
+<script>
+const $ = (id) => document.getElementById(id);
+async function show() {
+  let state = "SkyMux is off", detail = "Start it again with skymux connect.", express = false;
+  try {
+    const reply = await fetch("/status", { signal: AbortSignal.timeout(5000) });
+    if (!reply.ok) return;
+    const now = await reply.json();
+    const isOn = now.healthy_carriers > 0;
+    state = isOn ? "SkyMux is on" : "Reconnecting…";
+    detail = now.mode === "direct" ? "Working without a server." : isOn
+      ? `Your server answers in ${Math.round(now.avg_rtt_ms)} ms.`
+      : "Your server doesn't answer. SkyMux keeps trying.";
+    express = isOn && now.mode === "relay";
+    $("express").firstChild.href = `http://127.0.0.1:${now.http_port}/`;
+  } catch {}
+  $("state").textContent = state;
+  $("detail").textContent = detail;
+  $("express").hidden = !express;
+}
+show();
+setInterval(show, 3000);
+</script>

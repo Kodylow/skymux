@@ -2,7 +2,7 @@
 
 use crate::names::{look_up_here, FastNames};
 use serde::Serialize;
-use skymux_core::{DiagnosticBundle, PageCount, PoolMetrics};
+use skymux_core::{DiagnosticBundle, PoolMetrics};
 use skymux_net::{Radio, RadioNudge};
 use std::collections::HashMap;
 use std::future::Future;
@@ -99,7 +99,6 @@ pub struct DirectAccelerator {
     pub(super) dns_misses: AtomicU64,
     pub(super) hedged_wins: AtomicU64,
     pub(super) streams_opened: AtomicU64,
-    pub(super) pages: PageCount,
     pub(super) failed_dials: AtomicU64,
     pub(super) bytes_tx: AtomicU64,
     pub(super) bytes_rx: AtomicU64,
@@ -180,7 +179,6 @@ impl DirectAccelerator {
             dns_misses: AtomicU64::new(0),
             hedged_wins: AtomicU64::new(0),
             streams_opened: AtomicU64::new(0),
-            pages: PageCount::default(),
             failed_dials: AtomicU64::new(0),
             bytes_tx: AtomicU64::new(0),
             bytes_rx: AtomicU64::new(0),
@@ -269,7 +267,6 @@ impl DirectAccelerator {
             avg_rtt_ms: (round_trip.as_secs_f64() * 10_000.0).round() / 10.0,
             hedged_failovers: self.hedged_wins.load(Ordering::Relaxed),
             total_streams_opened: self.streams_opened.load(Ordering::Relaxed),
-            pages_opened: self.pages.get(),
             bytes_tx: self.bytes_tx.load(Ordering::Relaxed),
             bytes_rx: self.bytes_rx.load(Ordering::Relaxed),
             radio_nudges: self.radio.nudges(),

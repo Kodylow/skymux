@@ -13,11 +13,9 @@ pub const ISSUE_CODE_PATH: &str = "/pair/issue";
 pub const CLAIM_CODE_PATH: &str = "/pair/claim";
 /// Where tunnels open, unless a relay names another path.
 pub const TUNNEL_PATH: &str = "/mux";
-/// A header in the relay's answer when a tunnel opens: it has a sealed service for Express pages.
-/// See [`crate::express::SEALED_HOST`].
-pub const SEALED_HEADER: &str = "skymux-sealed-express";
-/// A header in the same answer, and in a refusal: the relay got the first bytes of the tunnel from
-/// [`tunnel_authorization`]. Without it the device opens another tunnel and sends none.
+/// A header in the relay's answer when a tunnel opens, and in a refusal: the relay
+/// got the first bytes of the tunnel from [`tunnel_authorization`]. Without it the device opens
+/// another tunnel and sends none.
 pub const EARLY_HEADER: &str = "skymux-early";
 /// A header in the same answer, for paired devices: the addresses of relays that accept the same
 /// token, separated by commas. A device may use whichever is nearest.
@@ -58,7 +56,7 @@ pub struct Health {
     pub service: String,
     /// The relay can't read any website traffic.
     pub zero_knowledge: bool,
-    /// The relay, or a sealed service behind it, loads Express pages.
+    /// The relay loads Express pages.
     pub express_pages: bool,
 }
 

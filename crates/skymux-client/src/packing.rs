@@ -3,8 +3,7 @@
 //! there was no connection. Everything here is off until someone turns it on, except for the pages
 //! they asked for one by one.
 
-use crate::config::ExpressLoader;
-use crate::lan_share::is_on_iphone_hotspot;
+use crate::hotspot::is_on_iphone_hotspot;
 use crate::pack_list::{public_site, remove_packed, Browser, PackChange, PackList};
 use crate::proxy::express::{
     holds_private_text, is_action, read_page_address, save_page, story_links, take_turns,
@@ -144,10 +143,7 @@ impl Packer {
         let changes = list.changes;
         // The front pages come first, because the stories are found on them.
         let have: HashSet<&str> = pages.iter().map(|page| &*page.url).collect();
-        // Whoever sent an unchecked page could have written its links.
-        let picked = pages
-            .iter()
-            .filter(|p| p.kind == PageKind::Picked && !p.is_unchecked);
+        let picked = pages.iter().filter(|p| p.kind == PageKind::Picked);
         let mut fronts: Vec<_> = picked
             .filter(|page| needs_update(page))
             .map(|page| (page.url.clone(), PageKind::Picked))
@@ -203,10 +199,7 @@ impl Packer {
         let (list, often) = (list.clone(), often.to_vec());
         self.on_disk(move |saved| {
             let pages = saved.list()?;
-            // Whoever sent an unchecked page could have written its links.
-            let picked = pages
-                .iter()
-                .filter(|p| p.kind == PageKind::Picked && !p.is_unchecked);
+            let picked = pages.iter().filter(|p| p.kind == PageKind::Picked);
             let fronts = picked.map(|p| &p.url).chain(&often);
             let mut seen: HashSet<String> = fronts.clone().cloned().collect();
             let per_page: Vec<Vec<String>> = fronts
@@ -413,15 +406,12 @@ pub fn wants_packing(saved: &SavedPages, is_metered: bool) -> bool {
 pub async fn pack_once(
     pool: &Arc<CarrierPool>,
     saved: SavedPages,
-    loader: ExpressLoader,
     user_agent: String,
     accept_language: String,
     is_metered: bool,
 ) -> Result<PackReport> {
-    let mut servers = JoinSet::new();
-    let route = ExpressRoute::start(&mut servers, pool, loader)?;
     let packer = Packer {
-        route,
+        route: ExpressRoute(pool.clone()),
         saved,
         is_metered: watch::channel(Some(is_metered)).1,
     };

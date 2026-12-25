@@ -9,7 +9,7 @@ EXPRESS PAGES
 If your server has Express pages turned on, it can load a slow page for you and send one small copy, text first. It does this only for pages you choose to open this way.
 
 SEE IF IT HELPS
-Run a speed check on the Wi-Fi you are using and compare the results with and without SkyMux.
+Tap Fix slow internet. SkyMux finds out what slows you down, tries a fix and shows the times with and without it.
 
 HOW SKYMUX USES THE VPN SETTING
 SkyMux adds a VPN configuration to pass your apps' web traffic through SkyMux on your iPhone.

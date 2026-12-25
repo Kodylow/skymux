@@ -70,7 +70,6 @@ class SettingsActivity : Page() {
         toggle(R.id.share_row, R.id.share_switch, prefs.shareLearning == true, ::chooseSharing)
         toggle(R.id.always_row, R.id.always_switch, prefs.alwaysBoost) { prefs.alwaysBoost = it }
         toggle(R.id.names_row, R.id.names_switch, prefs.fastNames, ::chooseFastNames)
-        toggle(R.id.edge_row, R.id.edge_switch, store.isEdgeEnabled(), store::setEdgeEnabled)
         findViewById<TextView>(R.id.version).text =
             getString(R.string.version, BuildConfig.VERSION_NAME)
     }

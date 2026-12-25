@@ -268,7 +268,7 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
     }
 
     func testListsAndRemovesSavedPagesOnlyWhileOn() {
-        let page = #"{"url":"https://www.example.com/a?b=1","title":"A","kind":"picked","saved_at":1766400000,"is_unchecked":false,"bytes":9}"#
+        let page = #"{"url":"https://www.example.com/a?b=1","title":"A","kind":"picked","saved_at":1766400000,"bytes":9}"#
         tunnel.answers[.savedPages] = Data("[\(page)]".utf8)
         tunnel.answers[.removePage("https://www.example.com/a?b=1")] = Data("[]".utf8)
         model.loadSavedPages()
@@ -283,33 +283,6 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         model.loadSavedPages()
         tunnel.move(to: .disconnected)
         XCTAssertEqual(model.savedPages, [])
-    }
-
-    func testPagesFromAnotherDeviceWaitUntilOn() throws {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let model = SkyMuxCompanionViewModel(
-            store: store, tunnelController: tunnel, checkExpress: { _, _ in }, sharedFolder: folder
-        )
-        tunnel.answers[.receivePages] = Data(#"{"added":2,"had":1,"left_out":0}"#.utf8)
-        tunnel.answers[.sendPages(nil)] = Data("sent".utf8)
-        let file = folder.appendingPathComponent("from AirDrop.skymuxpages")
-        try Data("pages".utf8).write(to: file)
-
-        model.open(file)
-        XCTAssertFalse(model.isConnectingServer, "a file is not a pairing link")
-        XCTAssertEqual(model.sentPagesMessage, "Turn on SkyMux to add the pages from the other device.")
-        XCTAssertEqual(try Data(contentsOf: SkyMuxSentPages.incoming(in: folder)), Data("pages".utf8))
-
-        tunnel.move(to: .connected)
-        model.addReceivedPages()
-        XCTAssertEqual(model.sentPagesMessage, "2 pages added. You had 1 already.")
-        model.sendPages()
-        XCTAssertEqual(model.fileToSend, SkyMuxSentPages.outgoing(in: folder))
-        tunnel.answers[.sendPages(nil)] = nil
-        model.sendPages()
-        XCTAssertEqual(model.sentPagesMessage, "The pages couldn't be sent. Try again.")
     }
 
     func testPacksOnlyWithAServerAndWhileOn() throws {
@@ -373,25 +346,9 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertEqual(model.sharesLearning, false)
     }
 
-    func testShowsTheLastTripOnlyWhileOffAndForADay() {
-        let end = clock
-        XCTAssertNil(SkyMuxTrip(started: end.addingTimeInterval(-540), ended: end, status: nil))
-        let trip = SkyMuxTrip(
-            started: end.addingTimeInterval(-130 * 60), ended: end, status: #"{"blackhole_evictions":14}"#
-        )!
-        tunnel.move(to: .connected)
-        store.recordTrip(trip)
-        XCTAssertNil(model.lastTripSummary)
-        tunnel.move(to: .disconnected)
-        XCTAssertEqual(model.lastTripSummary, "Last time on: 2 hr 10 min · 14 stuck connections replaced")
-        clock += 25 * 3600
-        XCTAssertNil(model.lastTripSummary)
-    }
-
     func testEveryMessageReachesTheExtensionWhole() {
         let messages: [SkyMuxProviderMessage] = [
-            .status, .diagnostics, .speedCheck, .savedPages, .removePage("https://example.com/a b?c=d"),
-            .sendPages(nil), .sendPages("https://example.com/a b?c=d"), .receivePages,
+            .status, .diagnostics, .savedPages, .removePage("https://example.com/a b?c=d"),
             .packList, .changePackList("\"remove_packed\""),
             .shareLearning(true), .shareLearning(false),
         ]
@@ -782,35 +739,5 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertTrue(SkyMuxExpress.isOffered(health: Data(#"{"ok":true,"express_pages":true}"#.utf8)))
         XCTAssertFalse(SkyMuxExpress.isOffered(health: Data(#"{"ok":true}"#.utf8)))
         XCTAssertFalse(SkyMuxExpress.isOffered(health: Data("<html>".utf8)))
-    }
-
-    // MARK: - Speed check
-
-    func testSpeedCheckReportsMeasuredTimesAndFailure() throws {
-        try saveServer()
-        tunnel.move(to: .connected)
-        tunnel.answers[.speedCheck] = Data("""
-        {"baseline_direct":{"ok":3,"total":3,"bytes":900,"p50_ms":2100.0},
-         "skymux_socks_e2e":{"ok":3,"total":3,"bytes":900,"p50_ms":1000.0}}
-        """.utf8)
-        model.checkSpeed()
-        XCTAssertEqual(model.speedCheck?.headline, "Pages start 2.1× sooner with SkyMux.")
-
-        tunnel.answers[.speedCheck] = nil
-        model.checkSpeed()
-        XCTAssertNil(model.speedCheck)
-        XCTAssertTrue(model.speedCheckFailed)
-        XCTAssertFalse(model.isCheckingSpeed)
-    }
-
-    func testSpeedCheckClaimsNothingWithoutDataOrAfterAFailedRound() {
-        let good = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 900, p50Ms: 2100)
-        let empty = SkyMuxSpeedCheck.Sample(ok: 3, total: 3, bytes: 0, p50Ms: 0.5)
-        let partial = SkyMuxSpeedCheck.Sample(ok: 2, total: 3, bytes: 600, p50Ms: 500)
-        for (direct, skymux) in [(good, empty), (good, partial), (empty, good), (partial, good)] {
-            let check = SkyMuxSpeedCheck(baselineDirect: direct, withSkyMux: skymux)
-            XCTAssertEqual(check.headline, "The check couldn't be completed. Try again in a moment.")
-        }
-        XCTAssertEqual(SkyMuxSpeedCheck.timeLabel(empty), "No result")
     }
 }

@@ -24,8 +24,6 @@ mod loader;
 mod picture_loads;
 mod pictures;
 mod pieces;
-#[cfg_attr(not(target_os = "linux"), path = "no_player.rs")]
-mod player;
 mod reply;
 mod sink;
 mod sources;
@@ -33,11 +31,10 @@ mod styles;
 #[cfg(test)]
 mod tests;
 mod text_length;
-mod videos;
 mod website;
 
 use crate::config::RelayConfig;
-use crate::edge::OriginFetcher;
+use crate::fetcher::OriginFetcher;
 use crate::owner::Owner;
 use crate::session::RelayStream;
 use anyhow::{ensure, Result};
@@ -69,7 +66,7 @@ type PageId = [u8; 16];
 /// Check the programs that Express uses, and take those that do not work here out of the settings.
 /// Call this once, before the relay starts.
 pub async fn prepare_express(config: RelayConfig) -> RelayConfig {
-    player::prepare(browser::prepare(config).await).await
+    browser::prepare(config).await
 }
 
 /// The pages that are being built or read, for the whole relay: a client may come back on any
@@ -223,9 +220,8 @@ pub(crate) async fn serve(
 ) {
     let mut out = &stream.send;
     let request = serde_json::from_slice::<ExpressRequest>(&request);
-    let plays = matches!(&request, Ok(request) if request.plays_video);
     let is_ahead = matches!(&request, Ok(request) if !request.ahead.is_empty());
-    if !plays && !is_ahead {
+    if !is_ahead {
         stream.send.mark_as_page();
     }
     let sent = if !origin.config.express_pages {
@@ -237,8 +233,6 @@ pub(crate) async fn serve(
                 page.ask(name);
             }
             Ok(())
-        } else if plays {
-            player::play(out, request, origin, owner).await
         } else {
             answer(out, request, origin, owner, None).await
         }

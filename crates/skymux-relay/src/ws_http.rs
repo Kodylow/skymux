@@ -5,10 +5,10 @@ use crate::auth::{Handshakes, IpAuthRateLimiter};
 use crate::carrier::{accept_carrier, handle_carrier, listen, report_congestion_control};
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
-use crate::dns::{build_edge_tls_config, DnsCache};
-use crate::edge::OriginFetcher;
+use crate::dns::{web_upstream, DnsCache};
+use crate::fetcher::OriginFetcher;
 use crate::http::{HttpRequest, HttpResponse, LargeRequests};
-use crate::origin::EdgeUpstream;
+use crate::origin::Upstream;
 use crate::owner::Owner;
 use crate::pairing::PairingCodeStore;
 use crate::session::Sessions;
@@ -25,7 +25,7 @@ use skymux_net::{
 use skymux_proto::api::{
     parse_tunnel_authorization, ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH,
     EARLY_HEADER, FROM_SISTER_HEADER, HEALTH_PATH, ISSUE_CODE_PATH, PORTS_HEADER, RELAY_SERVICE,
-    SEALED_HEADER, SISTERS_HEADER, TUNNEL_PATH,
+    SISTERS_HEADER, TUNNEL_PATH,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
@@ -95,7 +95,7 @@ struct WsRelay {
     /// Separate, so a client retrying a wrong token does not stop others from pairing.
     claim_limiter: IpAuthRateLimiter,
     pair_store: PairingCodeStore,
-    edge_tls: Arc<EdgeUpstream>,
+    upstream: Arc<Upstream>,
     dns_cache: Arc<DnsCache>,
     sessions: Arc<Sessions>,
     congestion_control: HostCongestionControl,
@@ -123,11 +123,7 @@ pub async fn run_ws_relay(
 ) -> Result<()> {
     validate_auth_token(&auth_token)?;
     let listeners = listen(&config).await?;
-    let edge_tls = build_edge_tls_config(if config.zero_knowledge {
-        None
-    } else {
-        config.edge_ca_cert.as_ref()
-    })?;
+    let upstream = web_upstream()?;
     let dns_ttl = if config.zero_knowledge {
         0
     } else {
@@ -157,7 +153,7 @@ pub async fn run_ws_relay(
     let visitors = Visitors::new(&OriginFetcher {
         config: config.clone(),
         dns_cache: dns_cache.clone(),
-        upstream: edge_tls.clone(),
+        upstream: upstream.clone(),
         owner: None,
     })?;
     let relay = Arc::new(WsRelay {
@@ -169,7 +165,7 @@ pub async fn run_ws_relay(
         auth_limiter: IpAuthRateLimiter::from_config(&config),
         claim_limiter: IpAuthRateLimiter::from_config(&config),
         pair_store: PairingCodeStore::new(),
-        edge_tls,
+        upstream,
         dns_cache,
         sessions,
         congestion_control: report_congestion_control(true),
@@ -322,10 +318,6 @@ impl WsRelay {
         #[allow(clippy::result_large_err)]
         let authorize = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
             if is_guest || from_sister || is_ours {
-                if self.config.sealed_express.is_some() {
-                    resp.headers_mut()
-                        .insert(SEALED_HEADER, HeaderValue::from_static("1"));
-                }
                 if has_early {
                     resp.headers_mut()
                         .insert(EARLY_HEADER, HeaderValue::from_static("1"));
@@ -394,7 +386,7 @@ impl WsRelay {
         let carrier = handle_carrier(
             tunnel.io,
             Some(tunnel.crowd),
-            self.edge_tls.clone(),
+            self.upstream.clone(),
             self.config.clone(),
             self.dns_cache.clone(),
             self.sessions.clone(),
@@ -468,8 +460,7 @@ impl WsRelay {
                     ok: true,
                     service: RELAY_SERVICE.into(),
                     zero_knowledge: self.config.zero_knowledge,
-                    express_pages: self.config.express_pages
-                        || self.config.sealed_express.is_some(),
+                    express_pages: self.config.express_pages,
                 },
                 congestion_control: &self.congestion_control,
             },

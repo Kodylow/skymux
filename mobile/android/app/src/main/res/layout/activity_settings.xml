@@ -211,22 +211,6 @@
                 android:textOff="@string/turn_off"
                 android:textOn="@string/turn_on" />
         </dev.skymux.screens.RowView>
-
-        <dev.skymux.screens.RowView
-            android:id="@+id/edge_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:title="@string/edge"
-            android:summary="@string/edge_text">
-
-            <Switch
-                android:id="@+id/edge_switch"
-                style="@style/SwitchSmall"
-                android:contentDescription="@string/edge"
-                android:saveEnabled="false"
-                android:textOff="@string/turn_off"
-                android:textOn="@string/turn_on" />
-        </dev.skymux.screens.RowView>
     </LinearLayout>
 
     <Button

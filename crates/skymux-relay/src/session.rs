@@ -6,7 +6,7 @@
 use crate::app::App;
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
-use crate::owner::{Owner, SealedStreams};
+use crate::owner::Owner;
 use crate::people::{People, Person};
 use crate::room::{Room, MAX_BYTES};
 use crate::sisters::{KnownExits, Sisters};
@@ -153,6 +153,14 @@ impl Session {
             && (!self.has_carriers() || self.outbox.is_overdue(self.away_after))
     }
 
+    /// Counts what moved between a device and a website, and waits if that was more than its person may
+    /// have at full speed.
+    pub(crate) async fn pace(&self, bytes: usize) {
+        if let Some(traffic) = &self.person.traffic {
+            traffic.pace(bytes).await;
+        }
+    }
+
     fn has_carriers(&self) -> bool {
         self.lock().carriers != [0; 2]
     }
@@ -283,7 +291,6 @@ impl Session {
 #[derive(Default)]
 pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
-    pub(crate) sealed: SealedStreams,
     pub(crate) calls: Option<Arc<CallServer>>,
     pub(crate) sisters: Option<Arc<Sisters>>,
     pub(crate) app: Option<Arc<dyn App>>,

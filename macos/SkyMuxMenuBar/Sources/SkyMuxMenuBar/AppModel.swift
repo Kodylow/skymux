@@ -37,7 +37,6 @@ enum Notice: Equatable {
     }
 }
 
-enum SpeedCheckState: Equatable { case idle, needsSkyMux, checking, done(SpeedCheck), failed }
 
 enum CheckupState: Equatable {
     /// `step` is what the check says it is doing.
@@ -53,7 +52,6 @@ final class AppModel: ObservableObject {
     @Published private(set) var session = Session()
     @Published var page: Page = .main { didSet { setupProblem = nil } }
     @Published var notice: Notice?
-    @Published private(set) var speedCheck: SpeedCheckState = .idle
 
     @Published private(set) var checkup: CheckupState = .idle
     /// Counts checks, so that one that was stopped can't answer for the next.
@@ -70,7 +68,6 @@ final class AppModel: ObservableObject {
     /// The server used before this one. Its secret is still in the Keychain.
     @Published private(set) var previousServer: BoostServer?
     @Published private(set) var pass: Pass?
-    @Published private(set) var lastTrip: Trip?
     @Published var passCodeDraft = ""
     @Published var serverDraft = ""
     @Published var codeDraft = "" {
@@ -121,7 +118,6 @@ final class AppModel: ObservableObject {
     private var paymentCheck: Task<Void, Never>?
     private var flightCheck: Task<Void, Never>?
     private var sharingChange: Task<Void, Never>?
-    private var trip = TripMeter()
     private let network = NWPathMonitor()
     private var lastPath: String?
 
@@ -129,7 +125,6 @@ final class AppModel: ObservableObject {
         static let server = "boostServer"
         static let previousServer = "previousBoostServer"
         static let pass = "pass"
-        static let lastTrip = "lastTrip"
         static let offersOnFlights = "offersOnFlights"
         static let lastFlightOffer = "lastFlightOffer"
         static let hasWorked = "hasWorked"
@@ -154,7 +149,6 @@ final class AppModel: ObservableObject {
         offersOnFlights = defaults.object(forKey: Key.offersOnFlights) as? Bool ?? true
         boostServer = Self.decode(defaults.data(forKey: Key.server))
         previousServer = Self.decode(defaults.data(forKey: Key.previousServer))
-        lastTrip = Self.decode(defaults.data(forKey: Key.lastTrip))
         pass = Self.decode(defaults.data(forKey: Key.pass))
     }
 
@@ -198,13 +192,11 @@ final class AppModel: ObservableObject {
 
     private func turnOn(boost: Bool) {
         withdrawOffer()
-        speedCheck = .idle
         send { $0.turnOn(boost: boost, now: $1) }
     }
 
     func turnOff() {
         notice = nil
-        speedCheck = .idle
         send { session, _ in session.turnOff() }
     }
 
@@ -245,10 +237,6 @@ final class AppModel: ObservableObject {
         if session.boostWasUnavailable, !wasBoostUnavailable {
             notice = .boostUnavailable
             Task { await checkPass() }
-        }
-        if !session.isActive, let finished = trip.finish(now: Date()) {
-            lastTrip = finished
-            defaults.set(try? JSONEncoder().encode(finished), forKey: Key.lastTrip)
         }
         refreshState()
         updateTicker()
@@ -333,7 +321,6 @@ final class AppModel: ObservableObject {
                 let report = await self.helper.status()
                 guard !Task.isCancelled else { return }
                 self.send { $0.helperReported(report, now: $1) }
-                self.trip.helperReported(report, isWorking: self.isWorking, now: Date())
                 if self.session.boost { self.endPassIfNeeded() }
                 let seconds: Double = self.state.isWaiting ? 0.5 : self.isVisible ? 1.5 : 5
                 try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
@@ -693,21 +680,6 @@ final class AppModel: ObservableObject {
         data.flatMap { try? JSONDecoder().decode(T.self, from: $0) }
     }
 
-    // MARK: Speed check
-
-    func runSpeedCheck() async {
-        guard speedCheck != .checking else { return }
-        guard isWorking else {
-            speedCheck = .needsSkyMux
-            return
-        }
-        speedCheck = .checking
-        let result = await BoostService.speedCheck(httpPort: helper.ports.http)
-        // Turned off or switched while checking: the numbers would mean nothing.
-        guard speedCheck == .checking else { return }
-        speedCheck = result.map(SpeedCheckState.done) ?? .failed
-    }
-
     // MARK: Finding what is slow
 
     func findCause() async {
@@ -819,9 +791,7 @@ extension AppModel {
     }
 
     func previewBoost(_ server: BoostServer) { useBoost(server, pass: nil) }
-    func previewLastTrip(_ trip: Trip) { lastTrip = trip }
     func previewSavedPages() { hasSavedPages = true }
     func previewExpress() { expressServer = boostServer?.url }
     func previewCheckup(_ result: CheckupState) { checkup = result }
-    func previewSpeedCheck(_ result: SpeedCheckState) { speedCheck = result }
 }

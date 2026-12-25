@@ -4,16 +4,15 @@ use super::build::{load_text, Abilities, ACCEPT, BUILD_DEADLINE};
 use super::loader::Loader;
 use super::pieces::{Compressor, Known};
 use super::sink::PageSink;
-use crate::edge::OriginFetcher;
+use crate::fetcher::OriginFetcher;
 use futures_util::StreamExt;
 use skymux_proto::express::{write_end_of, ExpressRequest, MAX_AHEAD};
 use std::sync::Arc;
 use tracing::debug;
 
 const PARALLEL: usize = 2;
-/// Browsers and videos are few and costly, so they are for pages that someone asked for.
+/// Browsers are few and costly, so they are for pages that someone asked for.
 const ABILITIES: Abilities = Abilities {
-    has_player: false,
     may_run_scripts: false,
     has_reader: false,
 };

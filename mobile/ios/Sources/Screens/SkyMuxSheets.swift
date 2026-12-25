@@ -197,15 +197,6 @@ struct SkyMuxSettingsSheet: View {
                 }
             }
             .padding(.top, 12)
-            Toggle(isOn: Binding(get: { model.edgeEnabled }, set: { model.setEdgeEnabled($0) })) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Edge listener")
-                    Text("Opens 127.0.0.1:8081 for apps built to use it. Most people should leave this off.")
-                        .font(.subheadline)
-                        .foregroundColor(SkyColor.inkMuted)
-                }
-            }
-            .padding(.top, 12)
         }
         .foregroundColor(SkyColor.ink)
         .modifier(SkyMuxCard())

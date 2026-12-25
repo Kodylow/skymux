@@ -11,11 +11,10 @@ pub use abi::{
     skymux_attach_tun, skymux_diagnostics_json, skymux_fix, skymux_fix_step, skymux_fix_stop,
     skymux_fix_traffic, skymux_free_string, skymux_is_page_saved, skymux_last_error,
     skymux_load_next_pages, skymux_network_event, skymux_pack, skymux_pack_change,
-    skymux_pack_json, skymux_pack_stop, skymux_receive_pages, skymux_record_step,
-    skymux_record_stop, skymux_record_wifi, skymux_remove_saved_page, skymux_run_ab_probe,
-    skymux_save_page, skymux_saved_page_json, skymux_saved_pages_json, skymux_send_pages,
-    skymux_set_direct_sites, skymux_set_metered, skymux_share_learning, skymux_start,
-    skymux_status_json, skymux_stop, skymux_use_dns_servers, skymux_use_fast_names,
+    skymux_pack_json, skymux_pack_stop, skymux_page_times, skymux_record_step, skymux_record_stop,
+    skymux_record_wifi, skymux_remove_saved_page, skymux_save_page, skymux_saved_page_json,
+    skymux_saved_pages_json, skymux_set_direct_sites, skymux_set_metered, skymux_share_learning,
+    skymux_start, skymux_status_json, skymux_stop, skymux_use_dns_servers, skymux_use_fast_names,
 };
 
 #[cfg(test)]
@@ -78,12 +77,6 @@ mod tests {
                 "relay": "wss://relay.example.com/ws",
                 "socks_listen": "127.0.0.1:1080",
                 "http_listen": "127.0.0.1:8080",
-                "accel_listen": "0.0.0.0:8081"
-            }),
-            serde_json::json!({
-                "relay": "wss://relay.example.com/ws",
-                "socks_listen": "127.0.0.1:1080",
-                "http_listen": "127.0.0.1:8080",
                 "control_listen": "0.0.0.0:19840"
             }),
         ];
@@ -126,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn null_inputs_and_probe_when_stopped_are_safe() {
+    fn null_inputs_and_page_times_when_stopped_are_safe() {
         let _guard = lock_ffi_tests();
         skymux_stop();
         for event in [-1, 0, 1, 2, 3] {
@@ -144,8 +137,8 @@ mod tests {
         );
         assert_eq!(unsafe { skymux_use_dns_servers(c"router".as_ptr()) }, -3);
         unsafe { skymux_free_string(std::ptr::null_mut()) };
-        let probe_ptr = unsafe { skymux_run_ab_probe(std::ptr::null(), 3) };
-        assert!(probe_ptr.is_null());
+        let times = skymux_page_times(3);
+        assert!(times.is_null());
         let err = take_last_error().unwrap_or_default();
         assert!(
             err.contains("not running"),
@@ -192,16 +185,6 @@ mod tests {
         assert!(
             diag_parsed.is_object(),
             "expected diagnostics JSON object, got: {diag_str}"
-        );
-
-        // A private address, so the answer comes from the probe itself and needs no network.
-        let private = CString::new("http://127.0.0.1/").unwrap();
-        let probe_ptr = unsafe { skymux_run_ab_probe(private.as_ptr(), 1) };
-        assert!(probe_ptr.is_null());
-        let err = take_last_error().unwrap_or_default();
-        assert!(
-            err.contains("blocked"),
-            "expected the probe to run and refuse a private address, got: {err}"
         );
 
         skymux_stop();
@@ -312,18 +295,6 @@ mod tests {
             assert!(skymux_saved_page_json(c_dir.as_ptr(), url.as_ptr()).is_null());
             let saved = skymux_save_page(url.as_ptr(), empty.as_ptr(), empty.as_ptr());
             assert_eq!(saved, 1, "nothing is running");
-            let path = CString::new(dir.join("file").to_str().unwrap()).unwrap();
-            // The page above is only its first line, so there is nothing to send or receive.
-            assert_ne!(
-                skymux_send_pages(c_dir.as_ptr(), url.as_ptr(), path.as_ptr()),
-                0
-            );
-            assert!(skymux_receive_pages(c_dir.as_ptr(), path.as_ptr()).is_null());
-            std::fs::write(dir.join("file"), "SKYMUX PAGES\n").unwrap();
-            let received = skymux_receive_pages(c_dir.as_ptr(), path.as_ptr());
-            let json = CStr::from_ptr(received).to_str().unwrap().to_string();
-            skymux_free_string(received);
-            assert_eq!(json, r#"{"added":0,"had":0,"left_out":0}"#);
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

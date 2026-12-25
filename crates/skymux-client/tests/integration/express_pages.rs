@@ -92,7 +92,6 @@ impl Browser {
         let config = ClientListenConfig {
             socks_listen: free_addr().await.to_string(),
             http_listen: http.to_string(),
-            accel_listen: None,
             control_listen: None,
             ..ClientListenConfig::default()
         };
