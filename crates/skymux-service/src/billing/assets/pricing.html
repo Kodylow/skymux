@@ -7,7 +7,7 @@
 <meta name="description" content="Boost costs $4.99 for 24 hours or $14.99 a month. Free on your own server.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23ef5429' d='M1 5L31 3L17 30L15 17L5 19L11 14Z'/%3E%3C/svg%3E">
 <style>
-/* Shared by every page on the site. Each page carries a copy so it needs one request on slow Wi-Fi. */
+/* Shared, see landing.html */
 @font-face{font-family:Archivo;font-weight:100 900;font-display:swap;src:url("/archivo.woff2") format("woff2")}
 :root{color-scheme:light dark;--bg:#faf6eb;--soft:#f0e8d6;--field:#fffdf7;--ink:#102742;--muted:#3d4e66;--edge:#647187;--main:#ef5429;--on-main:#08192c;--warn:#fff1d9;--bad:#fce8e6;--danger:#b3261e}
 @media(prefers-color-scheme:dark){:root{--bg:#102742;--soft:#1b3a5f;--field:#102742;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8499b3;--warn:#4a3a16;--bad:#4b262c;--danger:#ffb4ab}}
@@ -41,9 +41,9 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <nav aria-label="Main"><a href="/pricing">Pricing</a><a href="https://github.com/Kodylow/skymux" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></a></nav></header>
 <main>
 <h1>Get Boost for your next flight</h1>
-<p class="lead muted">New sites start loading sooner. If one connection freezes, seven others carry on. Boost runs in the <a href="/">SkyMux app</a>.</p>
+<p class="lead muted">New sites start loading sooner. If one connection freezes, seven others carry on. Boost is in the <a href="/">SkyMux app</a>.</p>
 <div class="plans">
-<div class="plan"><h2>Flight Pass</h2><p class="price"><b id="p-flight_pass">$4.99</b> for 24 hours</p><p class="muted">Covers every flight you take in that time, on your phone and Mac. Starts when you pay, so buy it on board. Does not renew.</p><!--refund--><button class="btn main" data-tier="flight_pass">Buy Flight Pass</button></div>
+<div class="plan"><h2>Flight Pass</h2><p class="price"><b id="p-flight_pass">$4.99</b> for 24 hours</p><p class="muted">Every flight in that time, on your phone and Mac. Starts when you pay, so try SkyMux free first and buy on board. Does not renew.</p><!--refund--><button class="btn main" data-tier="flight_pass">Buy Flight Pass</button></div>
 <div class="plan"><h2>Monthly</h2><p class="price"><b id="p-pro">$14.99</b> a month</p><p class="muted">Costs less than <span id="passes">4</span> Flight Passes. Renews until you cancel on this page.</p><button class="btn" data-tier="pro">Subscribe to Monthly</button></div>
 </div>
 <div id="note" class="msg" role="status" hidden></div>
@@ -52,7 +52,7 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <div class="bar"><span>Without SkyMux</span><b>4.9 s</b></div><i></i>
 <div class="bar"><span>With Boost</span><b>3.6 s</b></div><i class="ours"></i>
 <div class="bar"><span>In Express</span><b>1.2 s</b></div><i class="ours" style="width:24%"></i>
-<p class="muted">Real sites over recorded plane Wi‑Fi. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we tested</a></p>
+<p class="muted">Both passes include Express, a small copy of one page. Real sites, recorded plane Wi‑Fi. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we tested</a></p>
 </section>
 <form id="have"><label for="code">Pass code</label>
 <div class="line"><input id="code" placeholder="SKYMUX-…" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="codeSays"><button class="btn">Check pass</button></div>
@@ -60,11 +60,11 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <button id="cancel" class="btn" type="button" hidden></button></form>
 <section class="qa">
 <h2>Questions</h2>
-<details><summary>Will everything be faster?</summary><p>No. Large downloads take as long as before, or longer on poor Wi‑Fi. After 20 GB in 24 hours, Boost slows to 2 Mbps.</p></details>
-<details><summary>How do I cancel Monthly?</summary><p>Enter your pass code above, choose Check pass, then Cancel subscription.</p></details>
-<details><summary>What if I lose my pass code?</summary><p>We cannot recover it. Save it when you get it.</p></details>
-<details><summary>What does SkyMux store about me?</summary><p>A scrambled copy of your pass code, the pass type, its dates and the Stripe reference that connects it to your payment. We do not store your name, email or card. While you use Boost, the server also sees your internet address and the names of the sites you connect to. It cannot read secure (https) pages.</p></details>
-<details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux#readme">Read the setup guide</a></p></details>
+<details><summary>Will everything be faster?</summary><p>No. Large downloads take as long or longer. After 20 GB in 24 hours, Boost slows to 2 Mbps.</p></details>
+<details><summary>How do I cancel Monthly?</summary><p>Check your pass code above, then Cancel subscription.</p></details>
+<details><summary>What if I lose my pass code?</summary><p>The app shows it under Boost. We cannot recover it.</p></details>
+<details><summary>What do you store about me?</summary><p>A scrambled copy of your pass code, its type and dates, and the Stripe reference of your payment. We do not store your name, email or card. With Boost, the server also sees your internet address and the names of sites you connect to. It cannot read https pages.</p></details>
+<details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux/blob/main/deploy/README.md">Setup guide</a></p></details>
 </section>
 </main>
 <footer><!--privacy-link--></footer>
@@ -72,27 +72,28 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <script>
 const KEY = 'skymux_anon_code_v1', $ = id => document.getElementById(id);
 const okCode = c => /^SKYMUX-?([0-9A-F]-?){32}$/i.test(c);
-const load = () => { try { return localStorage.getItem(KEY) || ''; } catch { return ''; } };
-const save = c => { try { localStorage.setItem(KEY, c); } catch {} };
+const load = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
+const save = (c, k = KEY) => { try { localStorage.setItem(k, c); } catch {} };
+const canceled = until => `Subscription canceled. Boost works until ${until}.`;
 const names = { flight_pass: 'Flight Pass', pro: 'Monthly pass' };
-let code = load();
+const retry = ' Check the Wi‑Fi, then try again.';
+let code = load(KEY);
 
-// Requests on plane Wi-Fi can hang for good.
 async function api(path, opts = {}) {
   const stop = new AbortController(), t = setTimeout(() => stop.abort(), 30000);
   try {
     const r = await fetch('/api/billing/' + path, { ...opts, signal: stop.signal });
     return { status: r.status, ...await r.json() };
-  }
-  finally { clearTimeout(t); }
+  } finally { clearTimeout(t); }
 }
 function note(kind, text) {
-  $('note').className = 'msg ' + kind;
-  $('note').textContent = text;
-  $('note').hidden = false;
+  const n = $('note');
+  n.className = 'msg ' + kind;
+  n.textContent = text;
+  n.hidden = false;
+  n.scrollIntoView({ block: 'nearest' });
 }
 
-// Stripe's prices replace the page's. Buying does not wait for them.
 api('plans').then(d => {
   if (!d.ok || !d.plans?.length) return;
   const by = {};
@@ -106,14 +107,14 @@ async function check(typed) {
   const d = await api('status', { headers: { 'X-SkyMux-Account': typed } });
   if (!d.ok) throw 0;
   const until = d.active_until_unix && new Date(d.active_until_unix * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
-  return { active: d.active, monthly: d.active && d.plan_tier === 'pro', until, text: d.active ? `Your ${names[d.plan_tier] || 'pass'} is on until ${until}.` : until ? `This pass ended ${until}.` : 'This code has no pass.' };
+  return { active: d.active, until, monthly: d.active && d.plan_tier === 'pro', text: d.active ? `Your ${names[d.plan_tier] || 'pass'} is on until ${until}${d.plan_tier === 'pro' ? ', then renews unless canceled' : ''}.` : until ? `This pass ended ${until}.` : 'No payment found for this code. Check each letter.' };
 }
 const openLink = c => /Android/.test(navigator.userAgent) ? 'skymux://activate?code=' + encodeURIComponent(c) : '';
 
 for (const b of document.querySelectorAll('[data-tier]')) {
   const label = b.textContent;
   const reset = () => { b.textContent = label; b.removeAttribute('aria-busy'); };
-  addEventListener('pageshow', reset); // Back from Stripe
+  addEventListener('pageshow', reset);
   b.onclick = async () => {
     if (b.getAttribute('aria-busy')) return;
     b.setAttribute('aria-busy', 'true');
@@ -123,34 +124,35 @@ for (const b of document.querySelectorAll('[data-tier]')) {
       const body = { plan_tier: b.dataset.tier };
       if (okCode(code)) body.account_code = code;
       const d = await api('checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      if (d.status === 409) { reset(); return note('warn', 'This pass code already has Monthly.'); }
-      if (d.status === 503) { reset(); return note('warn', 'Passes are not on sale right now. You were not charged.'); }
+      const why = { 409: 'This pass code already has Monthly.', 503: 'Passes are not on sale now. You were not charged.' }[d.status];
+      if (why) { reset(); return note('warn', why); }
       if (!d.ok || !d.url) throw 0;
       if (d.account_code) save(code = d.account_code);
       location.href = d.url;
     } catch {
       reset();
-      note('bad', 'Checkout did not open. You were not charged. Check the Wi‑Fi, then try again.');
-      $('note').scrollIntoView({ block: 'nearest' });
+      note('bad', 'Checkout did not open. You were not charged.' + retry);
     }
   };
 }
 
-// Says what a code is good for.
-async function show(c) {
+async function show(c, asked) {
   const r = await check(c), says = $('codeSays'), link = r.active && openLink(c);
-  says.textContent = r.text;
+  if (!asked && !r.until) return;
+  const over = r.monthly && load('canceled') === r.until;
+  says.textContent = over ? canceled(r.until) : r.text;
   if (link) { const a = document.createElement('a'); a.href = link; a.textContent = 'Open SkyMux'; says.append(' ', a); }
   if (r.active) save(code = c);
-  if (r.monthly) offerCancel(c, r.until);
+  if (r.monthly && !over) offerCancel(c, r.until);
 }
 $('have').onsubmit = async e => {
   e.preventDefault();
-  const typed = $('code').value.trim(), says = $('codeSays');
+  const typed = $('code').value.trim().replace(/\s+/g, '-'), says = $('codeSays');
   $('cancel').hidden = true;
-  if (!okCode(typed)) { says.textContent = 'Enter the full code. It starts with SKYMUX-.'; return; }
-  says.textContent = 'Checking…';
-  try { await show(typed); } catch { says.textContent = 'Could not check the code. Check the Wi‑Fi, then try again.'; }
+  says.textContent = okCode(typed) ? 'Checking…' : 'Not a whole code. After SKYMUX- come 8 groups of 4, only 0 to 9 and A to F.';
+  says.scrollIntoView({ block: 'nearest' });
+  if (!okCode(typed)) return;
+  try { await show(typed, true); } catch { says.textContent = 'Could not check the code.' + retry; }
 };
 
 function offerCancel(c, until) {
@@ -161,7 +163,7 @@ function offerCancel(c, until) {
   b.onclick = async () => {
     if (!sure) {
       sure = true;
-      says.textContent = `Boost will work until ${until}. You will not be charged again.`;
+      says.textContent = `If you cancel, Boost works until ${until} and you will not be charged again.`;
       b.textContent = 'Confirm cancellation';
       return;
     }
@@ -170,17 +172,18 @@ function offerCancel(c, until) {
     b.textContent = 'Canceling…';
     try {
       const d = await api('cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account_code: c }) });
-      if (!d.canceled) throw d.status;
-      says.textContent = `Subscription canceled. Boost works until ${until}.`;
+      if (!d.canceled) throw 0;
+      says.textContent = canceled(until);
+      save(until, 'canceled');
       b.hidden = true;
-    } catch (e) {
-      says.textContent = e === 404 ? 'There is no subscription on this code.' : 'The subscription was not canceled. Check the Wi‑Fi, then try again.';
+    } catch {
+      says.textContent = 'The subscription was not canceled.' + retry;
       b.textContent = 'Cancel subscription';
     } finally { b.removeAttribute('aria-busy'); }
   };
 }
 
-// The apps put a code after the #, which no server sees.
+// From the apps. Servers never see this part.
 const handed = new URLSearchParams(location.hash.slice(1)).get('code')?.trim();
 if (handed && okCode(handed)) {
   save(code = handed);
