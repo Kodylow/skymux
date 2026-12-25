@@ -355,3 +355,34 @@ async fn a_page_gets_the_search_that_its_site_describes() {
     let action = format!("name=\"url\" value=\"{url}find\"");
     assert!(html.contains(&action), "{html}");
 }
+
+#[tokio::test]
+async fn a_busy_site_is_worth_another_try_when_nobody_waits() {
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", site.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = site.accept().await {
+            let _ = sock.read(&mut [0; 1024]).await;
+            let head = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n";
+            let _ = sock.write_all(head.as_bytes()).await;
+        }
+    });
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    for (sid, is_for_later, expected) in [(1, false, "original"), (3, true, "too busy")] {
+        let mut frame = express_request(sid, 220 + sid as u8, &url, 0);
+        let mut request: ExpressRequest = serde_json::from_slice(&frame.payload).unwrap();
+        request.is_for_later = is_for_later;
+        frame.payload = serde_json::to_vec(&request).unwrap().into();
+        carrier.send(&frame).await;
+        let mut reply = Vec::new();
+        loop {
+            let frame = carrier.next(Duration::from_secs(15)).await.unwrap();
+            if frame.frame_type == FrameType::Fin {
+                break;
+            }
+            reply.extend_from_slice(&frame.payload);
+        }
+        let reply = String::from_utf8_lossy(&reply).to_lowercase();
+        assert!(reply.contains(expected), "{reply}");
+    }
+}

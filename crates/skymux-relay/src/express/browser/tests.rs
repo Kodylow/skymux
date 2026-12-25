@@ -17,6 +17,7 @@ use tokio::sync::{RwLock, RwLockReadGuard};
 const SCRIPTS: Abilities = Abilities {
     has_player: false,
     may_run_scripts: true,
+    has_reader: true,
 };
 /// Held alone by the test that fills the disk, which would end every other browser as well.
 static DISK: RwLock<()> = RwLock::const_new(());

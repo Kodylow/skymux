@@ -8,6 +8,7 @@ open screens that other apps can't. The pages are real ones, loaded by a relay o
 """
 
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -217,7 +218,7 @@ def main():
         pki = f"{folder}/pki"
         subprocess.run([SKYMUX, "keygen", "--out-dir", pki, "--san", "localhost"], check=True, capture_output=True)
         files = ["--ca-cert", f"{pki}/ca.crt", "--cert", f"{pki}/relay.crt", "--key", f"{pki}/relay.key"]
-        relay = subprocess.Popen([SKYMUX, "relay", "--listen", f"127.0.0.1:{RELAY_PORT}", *files, "--express-pages"])
+        relay = subprocess.Popen([SKYMUX, "relay", "--listen", f"127.0.0.1:{RELAY_PORT}", *files, "--express-pages"], env={**os.environ, "RUST_LOG": "info,skymux_relay::express=debug"})
         try:
             # The emulator reaches this computer's own localhost at 10.0.2.2.
             address = f"10.0.2.2:{RELAY_PORT}"

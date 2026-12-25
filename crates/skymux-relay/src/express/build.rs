@@ -52,6 +52,7 @@ pub(super) async fn build(
     let abilities = Abilities {
         has_player: !req.is_for_later && origin.config.express_video_encoder.is_some(),
         may_run_scripts: true,
+        has_reader: !req.is_for_later,
     };
     let loader = Loader::new(
         origin,
@@ -161,6 +162,11 @@ pub(super) async fn load_text(
     let original = ExpressReply::OpenOriginal {
         url: url.to_string(),
     };
+    // The address itself is fine, so a page that is wanted later is worth another try.
+    if matches!(resp.status, 429 | 500..=599) && !abilities.has_reader {
+        debug!("a site turned a page down for now: {}", resp.status);
+        return Err(failed("The site is too busy. Try again in a minute."));
+    }
     let content_type = resp.header("content-type").to_ascii_lowercase();
     if resp.status != 200 || !content_type.contains("html") {
         debug!("a page opens directly: {} {content_type}", resp.status);
@@ -209,6 +215,8 @@ pub(super) async fn load_text(
 pub(super) struct Abilities {
     pub(super) has_player: bool,
     pub(super) may_run_scripts: bool,
+    /// Someone waits for the page, and their browser can open it directly instead.
+    pub(super) has_reader: bool,
 }
 
 /// The page in a form that shows without scripts, or `None` when there is no such form.

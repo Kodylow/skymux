@@ -14,6 +14,7 @@ const PARALLEL: usize = 2;
 const ABILITIES: Abilities = Abilities {
     has_player: false,
     may_run_scripts: false,
+    has_reader: false,
 };
 
 /// Load the pages into `sink`. Those that fail are left out, and a tap on one says why.
