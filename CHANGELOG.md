@@ -22,6 +22,12 @@ command-line options, the relay protocol or the C interface; a patch version won
   data, and shows the space it uses. The server can read the pages it loads. On an iPhone it packs
   while SkyMux is on.
 - When an Express page can't load, "Load it later" fetches it as soon as there is a connection.
+- **Pages load when the signal returns, on Android.** When a page or search in SkyMux's browser can't
+  open, tap "Load it when I'm online". SkyMux loads it by itself, even after you close the app, and one
+  notification opens it. You can have it do this for every page. It never repeats an order or another
+  form, and waits for Wi-Fi unless you allow mobile data. It needs Boost, and the server can read these
+  pages.
+- Saved pages on Android open without turning SkyMux on.
 - Switch back to the Boost server you used before, on Android and Mac, without a new code.
 - After a trip, Android and Mac show how long SkyMux was on and how many stuck connections it
   replaced. This stays on your device.
