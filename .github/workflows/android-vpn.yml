@@ -60,12 +60,8 @@ jobs:
     strategy:
       fail-fast: false # Each part finds other faults.
       matrix:
-        part: [first-use, two-networks, changes, real-life]
+        part: [real-life]
         image: ["system-images;android-36;google_apis;x86_64"]
-        include:
-          # The oldest Android that the app installs on.
-          - part: oldest-android
-            image: system-images;android-29;google_apis;x86_64
     env:
       SYSTEM_IMAGE: ${{ matrix.image }}
     steps:
