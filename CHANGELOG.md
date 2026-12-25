@@ -410,8 +410,7 @@ load. Relays can also send small copies of pages, and pages can be saved before 
 
 **Relays and passes**
 
-- `/` shows the website, and the demo dashboard moved to `/flight-deck`. Unknown addresses show a
-  "page not found" page instead of a success message.
+- `/` shows the website. Unknown addresses show a "page not found" page instead of a success message.
 - The website loads with less data and sends the apps itself, so a download starts sooner on slow
   Wi-Fi.
 - A 24-hour pass starts when the payment is confirmed, not when checkout opens. Buying a second pass

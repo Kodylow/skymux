@@ -1,4 +1,4 @@
-//! Benchmarks, checks and the hosted preview. They drive the `skymux` program built next to this
+//! Benchmarks, checks and the relay on Replit. They drive the `skymux` program built next to this
 //! one, so what they test is what ships.
 
 use anyhow::Result;
@@ -60,14 +60,11 @@ enum Cmd {
         #[arg(long, default_value = "/tmp/skymux_test_ffi")]
         harness: PathBuf,
     },
-    /// Run the hosted preview, or the relay on Replit
+    /// Run the relay with its website, as on Replit
     ReplitRun {
         /// Port to listen on, from 1 to 65535
         #[arg(long, env = "PORT", default_value = "5000", value_parser = parse_port)]
         port: NonZeroU16,
-        /// geo-demo, demo or relay-ws
-        #[arg(long, env = "SKYMUX_MODE")]
-        mode: Option<String>,
     },
 }
 
@@ -116,9 +113,7 @@ async fn main() -> Result<()> {
         Cmd::SecurityCheck => skymux_eval::security_check::run_security_check().await,
         Cmd::Layers { out } => skymux_eval::layers::run(out.as_deref()),
         Cmd::FfiCheck { harness } => skymux_eval::ffi_check::run_ffi_check(&harness).await,
-        Cmd::ReplitRun { port, mode } => {
-            skymux_eval::preview::run_replit_supervisor(port.get(), mode).await
-        }
+        Cmd::ReplitRun { port } => skymux_eval::replit::run(port.get()).await,
     }
 }
 

@@ -76,10 +76,6 @@ Set your system or browser proxy to HTTP `127.0.0.1:8080`, or SOCKS5 `127.0.0.1:
 
 There is no App Store version yet. To run it on your own iPhone you need a Mac with Xcode, Rust, XcodeGen and a paid Apple developer account. Run `./mobile/ios/build-app.sh project`, then open `mobile/ios/SkyMux.xcodeproj`.
 
-### Just looking?
-
-Run `cargo build --release --bin skymux --bin skymux-dev`, then `./target/release/skymux-dev replit-run`. This runs SkyMux over a simulated satellite link. Open <http://127.0.0.1:5000/flight-deck> to watch it.
-
 ## Privacy
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.

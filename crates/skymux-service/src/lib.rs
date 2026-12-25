@@ -11,6 +11,5 @@ mod reports;
 mod service;
 mod web;
 
-pub use downloads::preview_download;
 pub use service::Service;
 pub use web::artwork;

@@ -18,19 +18,14 @@ Cargo workspace:
 - `skymux-client` — local SOCKS5 (`:1080`), HTTP CONNECT (`:8080`), 1-RTT Zstd
   "Edge" accelerator, and a local **control API** (`:19840`) that backs the
   Flight Deck dashboard.
-- `skymux-eval` — the Replit supervisor and the allowlisted **Preview gateway**
-  (`0.0.0.0:5000`), GEO simulator, benchmarks, and the `security-check` gate.
+- `skymux-eval` — starts the relay on Replit. Also the GEO simulator, benchmarks, and the
+  `security-check` gate.
 - `skymux-cli` — the `skymux` binary / subcommands.
 - `skymux-ffi` — C FFI surface for the mobile / macOS apps.
 
-On Replit, `scripts/replit-start.sh` runs `skymux-dev replit-run`, which selects a
-mode from `SKYMUX_MODE`/deployment env:
-- `geo-demo` (default) and `demo`: run a local relay+client simulation and expose
-  only the allowlisted Flight Deck Preview gateway on `0.0.0.0:5000`. Proxy and
-  control ports stay loopback-only.
-- `relay-ws`: run the production WebSocket relay directly on `0.0.0.0:$PORT`,
-  gated by a `SKYMUX_AUTH_TOKEN` bearer token. The Preview gateway is NOT started
-  in this mode.
+On Replit, `skymux-dev replit-run` starts the production WebSocket relay on
+`0.0.0.0:$PORT`, gated by the `SKYMUX_AUTH_TOKEN` bearer token. Without that secret it
+makes a random one for the run and shows it to nobody, so only the website works.
 
 ## Assets
 
@@ -56,14 +51,10 @@ mode from `SKYMUX_MODE`/deployment env:
 - **The relay host's own network** — loopback / RFC1918 / link-local / cloud
   metadata reachable from the relay or client host; protected by `EgressPolicy`.
 - **Operational telemetry** — metrics, carrier state, A/B probe results, and the
-  diagnostic event log exposed by the control API / Preview gateway.
+  diagnostic event log exposed by the control API.
 
 ## Trust Boundaries
 
-- **Public internet → Preview gateway (`0.0.0.0:5000`)** — the only internet-
-  reachable surface in demo modes. Enforces a strict method+path allowlist and
-  forwards a fixed set of GET read paths plus `POST /diagnostics/probe?rounds=3`
-  to the loopback control API.
 - **Public internet → token relay (`0.0.0.0:$PORT`)** — production relay. A WS
   upgrade requires the operator token, a device token, or an active pass. Without
   one a caller reaches the public pages, billing routes, `POST /pair/claim` and
@@ -133,8 +124,7 @@ mode from `SKYMUX_MODE`/deployment env:
 
 ## Scan Anchors
 
-- Internet entry points: `crates/skymux-eval/src/preview/` (Preview gateway) and
-  `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`), which passes other HTTP requests to
+- Internet entry point: `crates/skymux-relay/src/ws_http.rs` (`run_ws_relay`), which passes other HTTP requests to
   `crates/skymux-service/src/service.rs`.
 - Relay sign-in: `trusted_proxy.rs`, `device_token.rs`, `pairing.rs`, `auth.rs`, and `passes.rs` in
   `skymux-service`.
@@ -145,8 +135,7 @@ mode from `SKYMUX_MODE`/deployment env:
 - Control API: `crates/skymux-client/src/control/`.
 - Android link handling: `SetupLink` in `ServerCode.kt`.
 - Dev/sim-only (ignore unless proven reachable): `skymux-eval` GEO simulator,
-  benchmarks, origin fixtures, `security_check/`, and the `demo`/`geo-demo`
-  supervised child processes.
+  benchmarks, origin fixtures and `security_check/`.
 
 ## Threat Categories
 
