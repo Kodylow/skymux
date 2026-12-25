@@ -93,7 +93,7 @@ mode from `SKYMUX_MODE`/deployment env:
   and stored files are cleared when the browser closes, and page addresses are kept out of the logs
   that problem reports include.
 - **Web page → read-ahead extension** — every page can choose its links, so a page can make
-  the browser load another page of the same site, which it could already do itself. The
+  the browser load other pages of the same site, which it could already do itself. The
   extension never runs a page's code, and reads only the byte counter and the round-trip time
   from the control API. On slow connections it also shows a page's words before the page is
   drawn. It parses the page's own reply in a document where nothing runs or loads, asks only the
@@ -541,7 +541,10 @@ carrier as while connected.
 
 - The read-ahead extension loads links before a person clicks them. It skips addresses and labels
   that suggest an action, but a site that changes something on a plain, innocent-looking link would
-  be triggered.
+  be triggered. On slow connections it asks for up to 36 pages from each page read. It leaves that out
+  where someone seems to be signed in, since opening a page may mark something as read there, and for
+  addresses of messages and the like. It can't tell on sites that hide signing out in a menu. Nothing is
+  loaded early from IP addresses and local names, where a plain request often does something.
 - The mTLS relay does not slow down failed handshakes, because that would lock out everyone at the
   same address. Each address can have 32 unfinished ones, and a newer one ends the oldest. A
   flood of junk handshakes still costs the relay processor time, and a fast enough one can push out

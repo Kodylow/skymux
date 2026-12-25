@@ -5,6 +5,21 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [Unreleased]
+
+### Changed
+
+- While you read on slow Wi-Fi, the Chrome extension now has the words of up to 12 pages ready, not only
+  one or two whole pages. In a test over recordings of planes with high satellites, the next page showed
+  its first text after 0.7 seconds instead of 1.4 when a random link was clicked. It uses about 0.3 MB
+  more for each page you read.
+
+### Fixed
+
+- The Chrome extension no longer makes a click take up to a second longer when the site answers slowly.
+- It stops loading pages early on sites that refuse that.
+- It no longer loads a guessed page over mobile data that was added while it waited.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and

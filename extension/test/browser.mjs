@@ -61,12 +61,13 @@ export async function start(pages) {
   const publicKey = createPublicKey(readFileSync(cert)).export({ type: "spki", format: "der" });
   const trusted = createHash("sha256").update(publicKey).digest("base64");
 
-  /** Every request the site got: { path, early, range }. */
+  /** Every request the site got: { path, early, words, range }. `words`: only the page itself was loaded ahead. */
   const requests = [];
   const site = https.createServer({ key: readFileSync(key), cert: readFileSync(cert) }, async (request, reply) => {
     const { pathname } = new URL(request.url, SITE);
     const early = (request.headers["sec-purpose"] ?? "").includes("prerender");
-    if (pathname !== "/favicon.ico") requests.push({ path: request.url, early, range: request.headers.range });
+    const words = request.headers["sec-purpose"] === "prefetch";
+    if (pathname !== "/favicon.ico") requests.push({ path: request.url, early, words, range: request.headers.range });
     const page = pages[pathname];
     if (page?.serve) return page.serve(request, reply);
     skymux.bytes += (page?.body ?? page ?? "").length;
@@ -147,6 +148,12 @@ export async function start(pages) {
       const [x, y] = await evaluate(`(({ x, y, width, height }) => [x + width / 2, y + height / 2])(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`);
       const session = await connect((target) => target.type === "page");
       for (const type of ["mousePressed", "mouseReleased"]) await session.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+      session.socket.close();
+    },
+    async pointAt(selector) {
+      const [x, y] = await evaluate(`(({ x, y, height }) => [x + 5, y + height / 2])(document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect())`);
+      const session = await connect((target) => target.type === "page");
+      await session.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
       session.socket.close();
     },
     totals: () => inWorker("chrome.storage.local.get('totals').then(({ totals }) => totals)"),

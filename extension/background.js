@@ -16,7 +16,10 @@ const TICK_MS = 1000;
 const LOAD_LIMIT_MS = 90_000;
 const SILENCE_LIMIT_MS = 10_000;
 const PAGE_LIMIT_BYTES = 8 * 1024 * 1024;
+const WORDS_LIMIT_BYTES = 3 * 1024 * 1024; // For all pages of which only the words are loaded at a time.
+const WORDS_WAIT_MS = 6000; // Some pages never go quiet, and the words of the next ones are small.
 const WRONG_GUESSES_ALLOWED = 4; // Pages in a row on one site where the guess was not opened.
+const REFUSALS_ALLOWED = 2; // Some sites refuse to be loaded ahead. A click then waits for that answer first.
 const REMEMBERED_PAGES = 300;
 
 const SLOW_MS = 200; // Round trip from which it is worth showing something before the real page is there.
@@ -46,16 +49,18 @@ const oneAtATime = (work) => (queue = queue.then(work, work));
 /**
  * What this browser session has seen:
  * - `read`: pages already opened, which are not worth guessing again
- * - `ready`: pages loaded ahead and not opened yet, as { tab, url, site, guessed }
+ * - `ready`: pages loaded ahead, or only their words, and not opened yet, as { tab, url, site, guessed }
  * - `wrong`: site to wrong guesses in a row
+ * - `refused`: site to pages in a row that it didn't let the browser load ahead
  * - `swaps`: sites that change pages by themselves, so a page loaded ahead is never used
  */
 const session = async () => ({
   read: [],
   ready: [],
   wrong: {},
+  refused: {},
   swaps: {},
-  ...(await chrome.storage.session.get(["read", "ready", "wrong", "swaps"])),
+  ...(await chrome.storage.session.get(["read", "ready", "wrong", "refused", "swaps"])),
 });
 
 function changeSession(change) {
@@ -134,13 +139,14 @@ function finish(page) {
   loading.delete(page);
   // Pages that didn't come through SkyMux are missing from its counter. Use the browser's own size.
   if (page.size > page.bytes) count({ bytes: page.size - page.bytes });
-  tell(page.port, { loaded: page.url });
+  tell(page.port, { loaded: true });
 }
 
 function cancel(page) {
   loading.delete(page);
-  changeSession((state) => (state.ready = state.ready.filter(({ tab, url }) => tab !== page.tab || url !== page.url)));
-  tell(page.port, { drop: page.url });
+  const urls = page.words ?? [page.url];
+  changeSession((state) => (state.ready = state.ready.filter(({ tab, url }) => tab !== page.tab || !urls.includes(url))));
+  tell(page.port, page.words ? { dropWords: urls } : { drop: page.url });
 }
 
 // Bytes that arrive while a page loads ahead are counted as its cost. A guess only starts on a quiet
@@ -164,7 +170,7 @@ async function meter() {
       if (!quiet) page.heard = now();
       if (page.loadedAt && (quiet || now() - page.loadedAt > SILENCE_LIMIT_MS)) finish(page);
       else if (
-        page.bytes > PAGE_LIMIT_BYTES ||
+        page.bytes > (page.words ? WORDS_LIMIT_BYTES : PAGE_LIMIT_BYTES) ||
         now() - page.since > LOAD_LIMIT_MS ||
         now() - page.heard > SILENCE_LIMIT_MS
       )
@@ -178,7 +184,7 @@ async function meter() {
 function load(port, url, guessed) {
   const tab = port.sender.tab.id;
   // What the reader points at matters more than a page that is still loading.
-  for (const page of [...loading]) cancel(page);
+  for (const page of [...loading]) if (!page.words) cancel(page);
   loading.add({ url, tab, port, bytes: 0, size: 0, since: now(), heard: now(), loadedAt: 0 });
   changeSession(({ ready }) => ready.push({ tab, url, site: siteOf(url), guessed }));
   tell(port, { load: url, guessed });
@@ -187,7 +193,8 @@ function load(port, url, guessed) {
 
 async function allowed(site) {
   const { on, offSites } = await settings();
-  return on && !offSites.includes(site) && !(await session()).swaps[site];
+  const { swaps, refused } = await session();
+  return on && !offSites.includes(site) && !swaps[site] && !(refused[site] >= REFUSALS_ALLOWED);
 }
 
 /** Waits for a quiet connection, then loads the first of `urls` that hasn't been read. */
@@ -201,20 +208,54 @@ async function guess(port, urls) {
   const url = urls.find((candidate) => !read.includes(candidate));
   if (!url || (wrong[site] ?? 0) >= WRONG_GUESSES_ALLOWED) return;
 
-  // A page nobody opens isn't worth the mobile data that someone added to weak Wi-Fi.
-  if ((await status())?.extra_network?.on) return;
+  if (await quiet(WAIT_FOR_QUIET_MS, async () => stillWanted() && (await allowed(site)), () => !loading.size)) load(port, url, true);
+}
 
-  const giveUp = now() + WAIT_FOR_QUIET_MS;
-  let before = await received();
-  while (now() < giveUp) {
+/**
+ * Waits until little arrives, and gives up after `limitMs`, when it's no longer `wanted`, or when SkyMux
+ * is off. Never says yes while SkyMux adds mobile data to weak Wi-Fi: a page nobody opens isn't worth it.
+ */
+async function quiet(limitMs, wanted, isFree = () => true, goAnyway = false) {
+  const giveUp = now() + limitMs;
+  let before = await status();
+  while (true) {
     await sleep(QUIET_MS);
-    const after = await received();
-    if (!stillWanted() || !(await allowed(site))) return;
+    const after = await status();
+    if (!(await wanted())) return false;
     // One late answer happens on a busy computer. After two, SkyMux is off.
-    if (after === null && before === null) return;
-    if (after !== null && before !== null && after - before < QUIET_BYTES && !loading.size) return load(port, url, true);
+    if (after === null && before === null) return false;
+    if (after?.extra_network?.on) return false;
+    const isLate = now() >= giveUp;
+    if (after !== null && isFree() && (before !== null && after.bytes_rx - before.bytes_rx < QUIET_BYTES || (isLate && goAnyway))) return true;
+    if (isLate) return false;
     before = after;
   }
+}
+
+/**
+ * Loads only the words of several pages: each page itself, without what belongs to it. words.js shows
+ * them the moment one is opened, so on a slow connection a right guess needn't be the first one.
+ */
+async function loadWords(port, urls) {
+  const mine = (port.words = {});
+  const { wordsFirst } = await settings();
+  const site = siteOf(port.sender.url);
+  if (!wordsFirst || !(await allowed(site))) return;
+  const state = await status();
+  if (!(state?.avg_rtt_ms >= SLOW_MS)) return;
+  await queue;
+  const { read, ready, wrong } = await session();
+  const tab = port.sender.tab.id;
+  const fresh = urls.filter((url) => !read.includes(url) && !ready.some((page) => page.tab === tab && page.url === url));
+  if (!fresh.length || (wrong[site] ?? 0) >= WRONG_GUESSES_ALLOWED) return;
+  if (!(await quiet(WORDS_WAIT_MS, async () => ports.has(port) && port.words === mine && (await settings()).wordsFirst && (await allowed(site)), undefined, true))) return;
+  const page = { words: fresh, tab, port, bytes: 0, size: 0, since: now(), heard: now(), loadedAt: 0 };
+  loading.add(page);
+  setTimeout(() => (page.loadedAt = now()), 3 * state.avg_rtt_ms);
+  changeSession((state) => state.ready.push(...fresh.map((url) => ({ tab, url, site, guessed: true, words: true }))));
+  count({ loaded: fresh.length });
+  tell(port, { words: fresh });
+  meter();
 }
 
 async function hover(port, url) {
@@ -239,10 +280,15 @@ async function peeked() {
   if (!metering && before !== null && after > before) count({ bytes: after - before });
 }
 
-/** A tab moved to a new page. Guesses still waiting there were wrong. */
-function arrived(tab, url) {
+/** A tab moved to a new page, for which the browser `asked` the site. Guesses still waiting there were wrong. */
+function arrived(tab, url, asked) {
   return changeSession((state) => {
     state.read.push(url);
+    // The right page, but the browser had to ask for it again.
+    const page = state.ready.find((page) => page.tab === tab && page.url === url);
+    if (page && asked) state.refused[page.site] = (state.refused[page.site] ?? 0) + 1;
+    if (page) state.wrong[page.site] = 0;
+    if (page) return (state.ready = state.ready.filter((other) => other.tab !== tab));
     const missed = new Set(state.ready.filter((page) => page.tab === tab && page.guessed).map((page) => page.site));
     for (const site of missed) state.wrong[site] = (state.wrong[site] ?? 0) + 1;
     state.ready = state.ready.filter((page) => page.tab !== tab);
@@ -255,10 +301,11 @@ chrome.runtime.onConnect.addListener((port) => {
   port.onMessage.addListener(async (message) => {
     if (message.arrived) {
       describe(port);
-      await arrived(tab.id, withoutHash(url));
+      await arrived(tab.id, withoutHash(url), message.asked);
       updateScripts();
     }
     if (message.guess) guess(port, message.guess);
+    if (message.words) loadWords(port, message.words);
     if (message.hover) hover(port, message.hover);
     if (message.peek) peeked();
     if (message.swapsPages) {
@@ -285,14 +332,18 @@ chrome.runtime.onMessage.addListener((message, sender) => {
       if (!page) return; // The site loads pages ahead by itself.
       state.ready = state.ready.filter((other) => other.tab !== tab);
       state.wrong[page.site] = 0;
-      count({ opened: 1, loaded: message.unseen ? 1 : 0 });
+      state.refused[page.site] = 0;
+      count({ opened: 1, loaded: message.unseen && !page.words ? 1 : 0 });
     });
     return;
   }
   const mine = [...loading].filter((page) => page.tab === tab);
   const page = mine.find((page) => page.url === url) ?? mine.at(-1);
   if (!page) return;
-  if (message.ahead === "started") count({ loaded: 1 });
+  // Its words may have been loaded before, and counted then.
+  if (message.ahead === "started") {
+    session().then(({ ready }) => ready.some((one) => one.words && one.tab === tab && one.url === page.url) || count({ loaded: 1 }));
+  }
   if (message.ahead === "loaded") Object.assign(page, { size: message.bytes, loadedAt: now() });
 });
 
@@ -310,6 +361,7 @@ chrome.runtime.onMessage.addListener(async (message, sender) => {
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
   if (changes.wordsFirst || changes.savedScreens || changes.holdVideos || changes.offSites) updateScripts();
+  if (changes.wordsFirst?.newValue === false) for (const page of [...loading]) if (page.words) cancel(page);
   if (!(changes.on || changes.offSites)) return;
   for (const port of ports) {
     if (await allowed(siteOf(port.sender.url))) continue;

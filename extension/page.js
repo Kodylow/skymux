@@ -2,12 +2,15 @@
 // background.js says the connection is free. The browser does the loading, so the pages stay
 // encrypted and never pass through this extension.
 (() => {
-  const { safeLink, likelyNext, isPrivate } = globalThis.SkyMuxLinks;
+  const { safeLink, likelyNext, onScreen, isSignedIn, isPrivate } = globalThis.SkyMuxLinks;
   const MAX_PAGES = 2;
   const MAX_HOVERS = 6;
-  const HOVER_MS = 200;
+  const HOVER_MS = 120; // The browser starts at 200 ms, if it has the rule by then.
   const PEEK_MS = 65; // Every second link that is pointed at for this long gets clicked (instant.page).
+  const PEEK_ANSWER_MS = 500; // The browser asks a slower site again when the click comes, see `start`.
   const MAX_PEEKS = 20;
+  const PAGES_OF_WORDS = 12; // At a time. Only the page itself, without its pictures, styles and scripts.
+  const MOST_PAGES_OF_WORDS = 36;
   const SETTLE_MS = 1000;
   const send = (message) => chrome.runtime.sendMessage(message).catch(() => {});
 
@@ -24,18 +27,26 @@
   /** Address to its <script type="speculationrules">, oldest first. Removing one stops its load. */
   const rules = new Map();
 
-  function addRule(kind, url) {
+  /** Pages of which only the words are loaded ahead: address to <script type="speculationrules">. */
+  const words = new Map();
+
+  function addRule(rule) {
     const script = document.createElement("script");
     script.type = "speculationrules";
-    script.textContent = JSON.stringify({ [kind]: [{ urls: [url], eagerness: "immediate" }] });
+    script.textContent = JSON.stringify(rule);
     document.documentElement.append(script);
     return script;
   }
 
-  function start(url) {
+  /**
+   * A click while a page is on its way waits for it. If its first bytes take longer than a second, the
+   * browser gives up on an "immediate" one and asks again, so the click takes a second longer than
+   * without us. It has patience with a "moderate" one, which it starts itself once the pointer rests there.
+   */
+  function start(url, eagerness) {
     if (rules.has(url)) return;
     while (rules.size >= MAX_PAGES) stop(rules.keys().next().value);
-    rules.set(url, addRule("prerender", url));
+    rules.set(url, addRule({ prerender: [{ urls: [url], eagerness }] }));
   }
 
   function stop(url) {
@@ -43,21 +54,29 @@
     rules.delete(url);
   }
 
+  function forgetWords() {
+    for (const script of words.values()) script.remove();
+    words.clear();
+  }
+
   function connect() {
     if (port) return port;
     port = chrome.runtime.connect();
-    port.onMessage.addListener(({ state, load, guessed, drop, loaded, close }) => {
+    port.onMessage.addListener(({ state, load, guessed, drop, dropWords, loaded, close, words: urls }) => {
       if (state) ({ ready, quick } = state);
+      if (urls) for (const url of urls) if (!words.has(url)) words.set(url, addRule({ prefetch: [{ urls: [url], eagerness: "immediate" }] }));
       if (load) {
-        start(load);
+        start(load, guessed ? "immediate" : "moderate");
         if (guessed) guesses += 1;
         else hovers += 1;
       }
       if (drop) stop(drop);
+      for (const url of dropWords ?? []) words.get(url)?.remove();
       if (loaded) guess();
       if (close) {
         ready = false;
         for (const url of [...rules.keys()]) stop(url);
+        forgetWords();
       }
     });
     port.onDisconnect.addListener(() => (port = null));
@@ -65,7 +84,12 @@
   }
 
   function guess() {
-    if (!loaded || guesses >= MAX_PAGES || document.visibilityState !== "visible" || isPrivate(document)) return;
+    if (!loaded || isPrivate(document) || document.visibilityState !== "visible") return;
+    if (words.size < MOST_PAGES_OF_WORDS && !isSignedIn(document)) {
+      const near = onScreen(document, PAGES_OF_WORDS).filter((url) => !words.has(url) && !rules.has(url));
+      if (near.length) connect().postMessage({ words: near.slice(0, MOST_PAGES_OF_WORDS - words.size) });
+    }
+    if (guesses >= MAX_PAGES) return;
     const urls = likelyNext(document).filter((url) => !rules.has(url));
     if (urls.length) connect().postMessage({ guess: urls });
   }
@@ -85,24 +109,29 @@
   /** Asks the site for the page itself, without its styles, scripts and pictures. */
   function peek(link) {
     const url = ready && quick && peeks < MAX_PEEKS && wanted(link);
-    if (!url) return;
+    if (!url || words.has(url) || isSignedIn(document)) return;
+    const [{ requestStart, responseStart }] = performance.getEntriesByType("navigation");
+    if (responseStart - requestStart > PEEK_ANSWER_MS) return;
     peeks += 1;
-    addRule("prefetch", url);
+    words.set(url, addRule({ prefetch: [{ urls: [url], eagerness: "immediate" }] }));
     connect().postMessage({ peek: true });
   }
 
-  function open(link) {
+  function open(link, eagerness) {
     const url = wanted(link);
     if (!url) return;
     // Asking first would cost some of the moment that is left before the click.
-    if (ready) start(url);
+    if (ready) start(url, eagerness);
     connect().postMessage({ hover: url });
   }
 
   const linkAt = (event) => (event.pointerType !== "touch" && event.target.closest?.("a[href]")) || null;
 
-  function watch() {
-    connect().postMessage({ arrived: true });
+  function watch(told = Promise.resolve()) {
+    const { type, deliveryType, activationStart } = performance.getEntriesByType("navigation")[0] ?? {};
+    const asked = type === "navigate" && deliveryType === "" && !activationStart;
+    // After "opened", or background.js takes the page that was opened for a wrong guess.
+    told.then(() => connect().postMessage({ arrived: true, asked }));
     whenLoaded(() => {
       loaded = true;
       settle();
@@ -120,7 +149,7 @@
         clearTimeout(hoverTimer);
         if (!link) return;
         peekTimer = setTimeout(peek, PEEK_MS, link);
-        hoverTimer = setTimeout(() => hovers < MAX_HOVERS && open(link), HOVER_MS);
+        hoverTimer = setTimeout(() => hovers < MAX_HOVERS && open(link, "moderate"), HOVER_MS);
       },
       { passive: true },
     );
@@ -129,7 +158,7 @@
       "pointerdown",
       (event) => {
         const link = linkAt(event);
-        if (link && event.button === 0 && !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) open(link);
+        if (link && event.button === 0 && !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) open(link, "immediate");
       },
       { passive: true, capture: true },
     );
@@ -137,6 +166,7 @@
     addEventListener("pageshow", ({ persisted }) => {
       if (!persisted) return;
       for (const url of [...rules.keys()]) stop(url);
+      forgetWords();
       connect().postMessage({ arrived: true });
       settle();
     });
@@ -158,10 +188,12 @@
         .reduce((sum, entry) => sum + entry.transferSize, 0);
     send({ ahead: "started" });
     whenLoaded(() => document.prerendering && send({ ahead: "loaded", bytes: size() }));
-    document.addEventListener("prerenderingchange", () => (send({ ahead: "opened" }), watch()), { once: true });
+    document.addEventListener("prerenderingchange", () => watch(send({ ahead: "opened" })), { once: true });
   } else {
     // A page can also be opened while its first bytes are still on the way, before this script ran.
-    if (performance.getEntriesByType("navigation")[0]?.activationStart > 0) send({ ahead: "opened", unseen: true });
-    watch();
+    const [opened] = performance.getEntriesByType("navigation");
+    if (opened?.activationStart > 0) watch(send({ ahead: "opened", unseen: true }));
+    else if (opened?.deliveryType === "navigational-prefetch") watch(send({ ahead: "opened" }));
+    else watch();
   }
 })();
