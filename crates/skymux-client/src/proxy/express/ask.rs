@@ -1,12 +1,12 @@
 //! The local page for questions: ask one, wait for it with or without a connection, and read the
 //! answer with the pages it came from.
 
-use super::find::looks_private;
 use super::form_page::{find_field, own_page, STYLE};
 use super::page::{describe_age, escape, local_link};
 use crate::questions::{Question, QuestionId, Questions, State};
 use crate::saved::now;
 use anyhow::Result;
+use skymux_net::looks_private;
 use skymux_proto::ask::{Answer, MAX_QUESTION_BYTES};
 use std::time::Duration;
 use url::Url;

@@ -8,7 +8,6 @@
 //! connection, and SkyMux loads what changed while it is being read. A page that cannot load now can
 //! be asked for, and loads once there is a connection.
 
-mod address;
 mod ahead;
 mod ask;
 mod find;
@@ -27,7 +26,6 @@ mod watch;
 use crate::pack_list::{pack_status, public_site, remove_packed, remove_page, Browser, PackList};
 use crate::questions::Questions;
 use crate::saved::{PageKind, SavedPage, SavedPages, StoredPiece};
-use address::{read_address, relay_address, Address};
 pub(crate) use ahead::NextPages;
 use ahead::{Reader, Turn};
 use anyhow::Result;
@@ -49,6 +47,7 @@ use save::{on_disk, refresh, update_all};
 pub(crate) use save::{read_page_address, save_page};
 use send::{file_in_form, MAX_FILE_BYTES};
 pub use send::{receive_pages, send_pages, ReceivedPages};
+use skymux_net::{read_address, relay_address, Address};
 use skymux_proto::express::ExpressReply;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;

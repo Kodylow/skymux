@@ -52,6 +52,9 @@ pub struct RelayConfig {
     /// Load Express pages for clients that ask. The relay reads those pages and nothing else, so
     /// this does not depend on `zero_knowledge`.
     pub express_pages: bool,
+    /// Express pages that people may open on the relay's own website in a day (UTC), without a
+    /// device or a pass. Needs `express_pages`. 0 keeps that off.
+    pub visitor_pages_per_day: u32,
     /// The `chrome-headless-shell` that runs a page's scripts for Express. Without one, pages that need scripts
     /// open directly.
     pub express_browser: Option<PathBuf>,
@@ -121,6 +124,7 @@ impl Default for RelayConfig {
             edge_ca_cert: None,
             zero_knowledge: true,
             express_pages: false,
+            visitor_pages_per_day: 0,
             express_browser: None,
             express_video_encoder: None,
             sealed_express: None,
@@ -147,6 +151,11 @@ impl Default for RelayConfig {
 }
 
 impl RelayConfig {
+    /// Whether anyone may read Express pages on this relay's website.
+    pub fn has_visitors(&self) -> bool {
+        self.express_pages && self.visitor_pages_per_day > 0
+    }
+
     /// How many connections from devices to take at once. Each needs an open file, and so does every
     /// website they open, so strangers who connect and stay silent must not get more than half of those
     /// the system allows. Many systems start programs with 1,024, so this raises the limit first.

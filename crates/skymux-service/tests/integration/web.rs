@@ -23,7 +23,7 @@ async fn start() -> SocketAddr {
     let relay = run_ws_relay(
         cfg,
         OPERATOR_TOKEN.to_string(),
-        Service::from_env(OPERATOR_TOKEN),
+        Service::from_env(OPERATOR_TOKEN, false),
     );
     tokio::spawn(async move { relay.await.unwrap() });
     while TcpStream::connect(addr).await.is_err() {

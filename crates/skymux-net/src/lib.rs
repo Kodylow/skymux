@@ -1,6 +1,8 @@
-//! Networking that knows nothing about tunnels: which destinations are allowed, rate limits, TLS,
-//! certificate pinning, checking sealed servers, socket tuning and reading HTTP headers.
+//! Networking that knows nothing about tunnels: which destinations are allowed, which
+//! addresses may hold a secret, rate limits, TLS, certificate pinning, checking sealed servers,
+//! socket tuning and reading HTTP headers.
 
+mod addresses;
 mod attestation;
 mod crowd;
 mod device_network;
@@ -15,6 +17,7 @@ mod socket;
 mod tls;
 mod wifi;
 
+pub use addresses::{looks_private, read_address, read_search, relay_address, Address};
 pub use attestation::{
     AttestationError, EnclaveImage, EnclaveTrust, Measurement, MAX_ATTESTATION_BYTES,
 };

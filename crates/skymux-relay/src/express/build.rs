@@ -19,6 +19,8 @@ use tracing::debug;
 use url::Url;
 
 const ACCEPT: &str = "text/html,application/xhtml+xml,image/webp,*/*;q=0.8";
+/// Nobody vouches for a visitor of the website, so a page can make the relay ask for less.
+const MAX_VISITOR_IMAGES: usize = 30;
 const MAX_STYLESHEETS: usize = 16;
 /// Imports stand at the start of a stylesheet.
 const IMPORT_SCAN_BYTES: usize = 8 * 1024;
@@ -38,6 +40,7 @@ pub(super) async fn build(
     req: ExpressRequest,
     origin: OriginFetcher,
     sink: &PageSink,
+    home: Option<String>,
 ) -> Result<Option<PictureQueue>, ExpressReply> {
     let failed = |reason: &str| ExpressReply::Failed {
         reason: reason.to_string(),
@@ -67,7 +70,10 @@ pub(super) async fn build(
         return Err(original);
     };
 
-    let slots = std::mem::take(&mut page.parts.images);
+    let mut slots = std::mem::take(&mut page.parts.images);
+    if home.is_some() {
+        slots.truncate(MAX_VISITOR_IMAGES);
+    }
     if let Some(key) = req.picture_key {
         for slot in &slots {
             let (id, address) = (slot.id(), picture_address(&key, slot.number()));
@@ -95,6 +101,9 @@ pub(super) async fn build(
     let text_known = known.clone();
     let compressed = loader.cpu.run(move || {
         add_styles(&mut page, &stylesheets);
+        if let Some(home) = home {
+            page.lead_through(&home);
+        }
         let mut out = Compressor::new()?;
         let mut pieces = Vec::new();
         text_known.write_page(&page.html, &mut pieces);

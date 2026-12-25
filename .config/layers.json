@@ -20,6 +20,7 @@
     "skymux-net": {
       "layer": "Foundations",
       "modules": [
+        "addresses",
         "egress",
         "http",
         "security",
@@ -72,6 +73,7 @@
         "session",
         "express",
         "ask",
+        "visitors",
         "sealed",
         "nitro",
         "detour",
