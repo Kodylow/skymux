@@ -9,9 +9,9 @@ use anyhow::Result;
 use skymux_client::AppTraffic;
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
-use std::net::{IpAddr, SocketAddrV4};
+use std::net::{SocketAddr, SocketAddrV4};
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
@@ -34,14 +34,19 @@ const HTTPS_PORT: u16 = 443;
 pub struct TunConfig {
     pub mtu: usize,
     /// The network's own DNS servers, asked only for record types SkyMux can't answer.
-    pub dns_servers: Vec<IpAddr>,
+    /// They can change later, see [`Tun::use_dns_servers`].
+    pub dns_servers: Vec<SocketAddr>,
     pub names: Names,
 }
 
 /// A running VPN interface. Dropping it closes the interface.
 pub struct Tun {
     task: JoinHandle<()>,
+    dns_servers: DnsServers,
 }
+
+/// Shared by the packet loop and whoever hears that the network changed.
+type DnsServers = Arc<Mutex<Arc<[SocketAddr]>>>;
 
 impl Tun {
     /// Take over `fd`, a VPN interface that carries plain IP packets, and carry its traffic
@@ -49,11 +54,12 @@ impl Tun {
     pub fn start(fd: OwnedFd, config: TunConfig, traffic: Arc<AppTraffic>) -> io::Result<Self> {
         set_nonblocking(&fd)?;
         let (replies, reply_queue) = mpsc::channel(REPLY_QUEUE);
+        let dns_servers: DnsServers = Arc::new(Mutex::new(config.dns_servers.into()));
         let router = Router {
             tcp: TcpStack::new(config.mtu),
             flows: Flows::new(traffic.clone(), replies.clone()),
             names: config.names,
-            dns_servers: config.dns_servers.into(),
+            dns_servers: dns_servers.clone(),
             traffic,
             replies,
         };
@@ -64,7 +70,16 @@ impl Tun {
                 debug!(error = %e, "VPN interface closed");
             }
         });
-        Ok(Self { task })
+        Ok(Self { task, dns_servers })
+    }
+
+    /// Ask these servers from now on. Call it when the device moves to another network, because the
+    /// servers of the last one often answer only there.
+    pub fn use_dns_servers(&self, servers: Vec<SocketAddr>) {
+        *self
+            .dns_servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = servers.into();
     }
 }
 
@@ -184,7 +199,7 @@ struct Router {
     tcp: Arc<TcpStack>,
     flows: Flows,
     names: Names,
-    dns_servers: Arc<[IpAddr]>,
+    dns_servers: DnsServers,
     traffic: Arc<AppTraffic>,
     replies: Replies,
 }
@@ -259,7 +274,12 @@ impl Router {
             Plan::Reply(code) => query.reply(code),
             Plan::Forward => {
                 let failure = query.reply(Code::ServerFailed);
-                let (message, servers) = (query.message().to_vec(), self.dns_servers.clone());
+                let message = query.message().to_vec();
+                let servers = self
+                    .dns_servers
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
                 let replies = self.replies.clone();
                 tokio::spawn(async move {
                     let answer = ask_dns(&servers, &message).await.unwrap_or(failure);
