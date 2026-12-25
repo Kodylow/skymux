@@ -30,6 +30,13 @@ class MobileDataRulesTest {
     }
 
     @Test
+    fun `the engine says when it adds mobile data`() {
+        assertTrue(used(0)!!.addsMobileData)
+        assertFalse(EngineStatus.parse("""{"extra_network":{"on":false}}""")!!.addsMobileData)
+        assertFalse(EngineStatus.parse("{}")!!.addsMobileData)
+    }
+
+    @Test
     fun `it stays for a moment after Wi-Fi is lost, but not in flight mode`() {
         val lost = ready.copy(onWifi = false, msSinceWifi = 1_000)
         assertTrue(MobileDataRules.mayUse(lost))

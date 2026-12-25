@@ -413,6 +413,9 @@ struct SettingsPage: View {
                     .font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            Button("Add SkyMux to Chrome or Edge", action: model.openExtensionPage)
+                .buttonStyle(TextButtonStyle())
+                .help("Shows how to install the extension, which shows pages sooner on slow \(wifi)")
             if let server = model.boostServer { boost(server) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {

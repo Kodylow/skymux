@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import "../links.js";
 
-const { safeUrl } = globalThis.SkyMuxLinks;
+const { isSensitive, safeUrl } = globalThis.SkyMuxLinks;
 const PAGE = "https://news.example/world";
 
 test("ordinary pages of the same site can be loaded early", () => {
@@ -67,5 +67,14 @@ test("only other https pages of this site count", () => {
     "https://[",
   ]) {
     assert.equal(safeUrl(href, PAGE), null, href);
+  }
+});
+
+test("old copies are never kept of pages for signing in, buying and money", () => {
+  for (const path of ["/login", "/users/sign_in", "/#/checkout", "/cart", "/orders/42", "/my-bank/transfer", "/oauth/authorize", "/?step=payment"]) {
+    assert.ok(isSensitive(`https://shop.example${path}`), path);
+  }
+  for (const path of ["/mail/#inbox/42", "/profile/ann/post/3k", "/group/project/-/issues", "/t/a-topic-about-trains/7"]) {
+    assert.ok(!isSensitive(`https://app.example${path}`), path);
   }
 });

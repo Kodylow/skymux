@@ -159,6 +159,9 @@ impl StreamTable {
         let id = self.next_id();
         let (opened, reached) = oneshot::channel();
         let window = DEFAULT_STREAM_WINDOW.into();
+        // Held until the stream is in the table. A relay close by can answer before that, and what
+        // arrives for an unknown stream is thrown away.
+        let mut streams = lock(&self.streams);
         let stream = Arc::new(Stream {
             recv: RecvHalf::new(window),
             send: self
@@ -168,7 +171,8 @@ impl StreamTable {
             asking: Mutex::new(Asking::No),
             lately: Mutex::default(),
         });
-        lock(&self.streams).insert(id, stream.clone());
+        streams.insert(id, stream.clone());
+        drop(streams);
         let stream = MuxStream {
             id,
             stream,
@@ -351,6 +355,20 @@ impl Drop for MuxStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_answer_that_comes_at_once_finds_its_stream() {
+        let table = Arc::new(StreamTable::new(Outbox::new(usize::MAX, true)));
+        let (tell, found) = std::sync::mpsc::channel();
+        let relay = table.clone();
+        let _stream = table.open(Purpose::Ordinary, |id| {
+            // The relay answers before the opener gets any further.
+            std::thread::spawn(move || tell.send(relay.get(id).is_some()));
+            let early = found.recv_timeout(Duration::from_millis(100));
+            assert_ne!(early, Ok(false), "the answer would be thrown away");
+            Frame::open(id, "example.com", 443, Purpose::Ordinary)
+        });
+    }
 
     #[tokio::test]
     async fn giving_up_on_answers_spares_transfers_and_quiet_connections() {

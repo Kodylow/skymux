@@ -103,7 +103,7 @@ async fn get_answer(route: ExpressRoute, questions: Questions, id: QuestionId) {
 
 /// Never returns.
 pub(crate) async fn keep_asking(questions: Questions, route: ExpressRoute) {
-    let mut changes = questions.changes();
+    let mut changes = Questions::changes();
     let mut asking: HashMap<QuestionId, AbortHandle> = HashMap::new();
     let mut tasks = JoinSet::new();
     loop {
