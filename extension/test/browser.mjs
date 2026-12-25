@@ -78,9 +78,10 @@ export async function start(pages) {
   await new Promise((done) => site.listen(0, "127.0.0.1", done));
 
   const skymux = { on: true, bytes: 0, busy: false, rtt: 600, asked: [], more: {} };
-  const status = http.createServer((request, reply) => {
+  const status = http.createServer(async (request, reply) => {
     if (skymux.busy) skymux.bytes += 1e6;
     skymux.asked.push(request.url);
+    if (skymux.late && skymux.asked.length % skymux.late === 0) await sleep(1500); // Longer than the extension waits.
     reply.writeHead(skymux.on ? 200 : 503, { "content-type": "application/json" });
     reply.end(JSON.stringify({ ok: true, bytes_rx: skymux.bytes, healthy_carriers: 1, avg_rtt_ms: skymux.rtt, ...skymux.more }));
   });

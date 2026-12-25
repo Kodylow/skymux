@@ -277,6 +277,15 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal((await browser.totals()).loaded, 1);
   });
 
+  test("still guesses when SkyMux now and then answers late", async (browser) => {
+    browser.skymux.late = 3;
+    for (let visit = 0; visit < 3; visit++) {
+      const before = browser.early().length;
+      await browser.open(`/?visit=${visit}`);
+      await until(() => browser.early().length > before, `visit ${visit}`);
+    }
+  });
+
   test("stops guessing on a site where guesses keep being wrong, or that swaps pages itself", async (browser) => {
     for (let visit = 0; visit < 4; visit++) {
       const before = browser.early().length;
