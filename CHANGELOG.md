@@ -280,6 +280,8 @@ downloads are not faster there.
 
 ### Fixed
 
+- On Android, SkyMux turns on soon after you sign in to the plane's Wi-Fi, also when you signed in with
+  your browser. Before, that could take ten minutes.
 - On Android, apps' connections are no longer cut after a quiet minute, so messages arrive, chat
   apps stop reconnecting, and a paused download can continue.
 - If the relay loses its database connection, it recovers within seconds instead of about 16

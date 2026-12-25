@@ -29,6 +29,7 @@ internal object FlightWatch {
         val wifi = CabinNetworks.workingWifi(context)
         if (wifi == null) {
             FlightAlarm.listen(context)
+            if (waiting) FlightAlarm.watchSignIn(context)
             return
         }
         if (waiting) FlightAssist.resumeAfterSignIn(context)

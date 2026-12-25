@@ -100,6 +100,7 @@ object FlightAssist {
         FlightMemory.startWaiting(context, automatic)
         FlightNotifications.showSignIn(context)
         FlightAlarm.listen(context)
+        FlightAlarm.watchSignIn(context)
     }
 
     internal fun stopWaiting(context: Context) {

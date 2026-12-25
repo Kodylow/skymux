@@ -9,8 +9,10 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.os.Build
+import dev.skymux.flight.CabinNetworks
 import dev.skymux.flight.FlightMemory
 import dev.skymux.flight.FlightMode
+import dev.skymux.flight.FlightRules
 import java.util.concurrent.TimeUnit
 
 /**
@@ -23,6 +25,7 @@ import java.util.concurrent.TimeUnit
 internal object FlightAlarm {
     private const val JOB_CHECK = 7401
     private const val JOB_RECHECK = 7402
+    private const val JOB_SIGN_IN = 7403
     private const val KEY_ARMED = "armed"
     private val RECHECK_MS = TimeUnit.MINUTES.toMillis(15)
     private val RECHECK_MIN_MS = TimeUnit.MINUTES.toMillis(2)
@@ -56,6 +59,22 @@ internal object FlightAlarm {
             .build()
         context.getSystemService(ConnectivityManager::class.java)
             .registerNetworkCallback(request, wifiReadyIntent(context))
+    }
+
+    /**
+     * Has Android look again whether the sign-in is done, now and then until it is. By itself Android does
+     * that at once only after its own sign-in window. After a sign-in in a browser it takes ten minutes.
+     */
+    fun watchSignIn(context: Context) {
+        val wifi = CabinNetworks.blockingSignIn(context) ?: return
+        context.getSystemService(ConnectivityManager::class.java).reportNetworkConnectivity(wifi, true)
+        val next = FlightRules.untilNextSignInLook(FlightMemory.msWaitingForSignIn(context))
+        context.getSystemService(JobScheduler::class.java).schedule(
+            JobInfo.Builder(JOB_SIGN_IN, ComponentName(context, Components.FLIGHT_CHECK))
+                .setMinimumLatency(next)
+                .setOverrideDeadline(next * 2)
+                .build()
+        )
     }
 
     private fun wifiReadyIntent(context: Context): PendingIntent = PendingIntent.getBroadcast(
