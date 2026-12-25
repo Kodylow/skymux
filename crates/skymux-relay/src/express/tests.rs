@@ -8,7 +8,9 @@ use crate::dns::{build_edge_tls_config, DnsCache};
 use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
 use skymux_net::EgressPolicy;
-use skymux_proto::express::{ExpressReply, ExpressRequest, Piece, PieceReader, DOCUMENT, REPLY};
+use skymux_proto::express::{
+    ExpressReply, ExpressRequest, Piece, PieceReader, DOCUMENT, MAX_REQUEST_BYTES, REPLY,
+};
 use skymux_proto::session::is_counted;
 use skymux_proto::{
     read_frame, write_frame, Frame, FrameType, DEFAULT_STREAM_WINDOW, MAX_CHUNK_LEN, PROTO_MAGIC,
@@ -86,6 +88,7 @@ fn express_request(sid: u32, page: u8, url: &str, offset: usize) -> Frame {
         user_agent: String::new(),
         accept_language: String::new(),
         is_for_later: false,
+        ahead: Vec::new(),
         known: Vec::new(),
         picture_key: None,
         wanted_picture: None,
@@ -180,6 +183,15 @@ async fn express_is_refused_unless_the_relay_allows_it() {
 }
 
 #[tokio::test]
+async fn a_very_long_request_is_refused_unread() {
+    let mut carrier = express_carrier(build_edge_tls_config(None).unwrap(), true).await;
+    let url = format!("http://127.0.0.1:1/{}", "a".repeat(MAX_REQUEST_BYTES));
+    carrier.send(&express_request(3, 7, &url, 0)).await;
+    let frame = carrier.next_soon().await.unwrap();
+    assert_eq!((frame.frame_type, frame.stream_id), (FrameType::Rst, 3));
+}
+
+#[tokio::test]
 async fn one_person_cannot_take_every_page_but_can_move_on() {
     // A site that accepts connections and never answers.
     let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -266,6 +278,7 @@ async fn images_show_small_first_unless_the_page_is_for_later() {
             user_agent: String::new(),
             accept_language: String::new(),
             is_for_later,
+            ahead: Vec::new(),
             known: Vec::new(),
             picture_key: None,
             wanted_picture: None,

@@ -14,7 +14,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 /// Time without anything new before giving up, longer than the relay takes to load a page.
-const GIVE_UP: Duration = Duration::from_secs(30);
+pub(super) const GIVE_UP: Duration = Duration::from_secs(30);
 /// Saved pages to bring up to date at once. The relay works on 32 for everyone.
 const PARALLEL_UPDATES: usize = 3;
 
@@ -153,8 +153,8 @@ pub(super) async fn load_changes(
     browser: &Browser,
     old: &[StoredPiece],
 ) -> Result<Vec<StoredPiece>, SaveError> {
-    let known = KnownPieces::new(old);
-    let mut page = PageWriter::new(Output::Keep(Vec::new()), known).map_err(not_loaded)?;
+    let mut page =
+        PageWriter::new(Output::Keep(Vec::new()), KnownPieces::new(old)).map_err(not_loaded)?;
     let received = receive_page(&mut page, route, url, browser, GIVE_UP).await;
     match received.map_err(not_loaded)? {
         None => page.into_kept().ok_or_else(|| not_loaded("incomplete")),

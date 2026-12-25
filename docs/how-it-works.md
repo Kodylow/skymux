@@ -80,7 +80,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 **Edge mode is the exception.** An optional faster path (`--accel-listen` on the client, `--allow-edge-tls` on the relay) has the relay fetch pages itself, so the relay can read those requests and replies. It is off by default. `--allow-edge-tls` also lifts the port limit, lets the relay remember site addresses for 60 seconds, and allows logging of addresses. Use it only on a relay you run yourself.
 
-**Express pages are the other exception**: pages you open or save that way and, if you turn on packing or loading the next pages, pages SkyMux picks by the rules you allow. See below.
+**Express pages are the other exception**: pages you open or save that way, on a computer also [some that they link to](#load-the-next-pages-while-you-read) and, if you turn on packing, pages SkyMux picks by the rules you allow. See below.
 
 **[Answers](answers.md) are the third exception**, off by default: the relay reads the questions you ask that way, and so does the AI company that answers them.
 
@@ -117,12 +117,12 @@ The next page of a site usually repeats much of the last one. SkyMux remembers p
 
 ### Load the next pages while you read
 
-Over a satellite, a tap waits at least half a second for the page to come down. On a computer, SkyMux can load the pages you are likely to open next while you still read. It is off until you turn on **Load the next pages while I read** on the Express page.
+Over a satellite, a tap waits at least half a second for the page to come down. On a computer, SkyMux loads the pages you are likely to open next while you still read. To stop that, turn off **Load the next pages while I read** on the Express page.
 
-- **What it loads:** up to 6 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Opening a page stops what still loads for the last one.
+- **What it loads:** the text of up to 12 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Their pictures load when you open one. Opening a page stops what still loads for the last one. All of it waits for everything else you do.
 - **Who sees it:** the relay can read these pages, and the site sees them loaded, whether or not you open them.
-- **What it brings:** on recordings of real plane Wi-Fi, 47 of 84 stories picked from the front pages of 15 news sites opened at once after ten seconds of reading. The others took about 1.2 seconds, as before.
-- **What it costs:** more data: 1.4 MB instead of 0.6 MB for a front page and one story in that test. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
+- **What it brings:** on recordings of real plane Wi-Fi, 44 of 53 stories picked from the front pages of 15 news and public sites showed their text at once after ten seconds of reading. The others took about as long as before, typically 1.2 seconds.
+- **What it costs:** about 0.1 MB more for a front page and one story in that test, 0.78 MB on average instead of 0.68. The server sends the pages packed together, because pages of one site repeat most of each other. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
 - **What is kept:** up to 16 MB, in memory only. After five minutes a tap loads the page again. Pages load signed out, like every Express page.
 
 This is off for [sealed Express](sealed-express.md), where the sizes of those pages would say something about the one you read.

@@ -171,7 +171,7 @@ class BrowserActivity : Page() {
         findViewById<FrameLayout>(R.id.web).addView(view, 0, ViewGroup.LayoutParams(MATCH, MATCH))
         // Android can end the app without telling it, so what it left behind goes now.
         // Not while another browser is open: a link on a saved page must not sign that one out.
-        if (savedInstanceState == null && openBrowsers.size == 1) {
+        if (savedInstanceState == null && openBrowsers.none { it !== this && !it.isFinishing }) {
             forgetPages(view)
             forgetSites()
         }

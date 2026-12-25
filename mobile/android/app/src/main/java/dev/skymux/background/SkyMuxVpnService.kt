@@ -101,6 +101,7 @@ class SkyMuxVpnService : VpnService() {
             if (current != network) return
             chooseNames(null)
             trip.networkLost()
+            KeptWhileOn.networkChanged(this@SkyMuxVpnService, null)
             notifyEngine(SkyMuxBridge.NETWORK_LOST)
         }
 
@@ -112,6 +113,7 @@ class SkyMuxVpnService : VpnService() {
                 notifyEngine(SkyMuxBridge.DEVICE_WOKE)
             }
             wasValidated = validated
+            KeptWhileOn.networkChanged(this@SkyMuxVpnService, caps)
         }
     }
 
@@ -354,6 +356,7 @@ class SkyMuxVpnService : VpnService() {
         unregisterReceiver(screenOnReceiver)
         mobileData.detach()
         trip.detach()
+        KeptWhileOn.networkChanged(this, null)
         PackJobs.finishLater(this)
         worker.shutdownNow()
         super.onDestroy()

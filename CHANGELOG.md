@@ -84,8 +84,10 @@ downloads are not faster there.
   website addresses, for networks that are slow at it. It is off by default.
 - `skymux connect --fast-names` looks websites up at Cloudflare, for networks that are slow at it.
 - **Load the next pages while you read.** Express can load the pages you are likely to open next, so a
-  tap shows one at once. On recordings of real plane Wi-Fi, 47 of 84 news stories did, and the rest took
-  as long as before. On computers, off until you turn it on, and it uses about twice the data. See
+  tap shows one at once. On recordings of real plane Wi-Fi, 44 of 53 news stories showed their text at
+  once, for 14% more data than Express alone. It loads the text of up to 12 pages, and a page's pictures
+  when you open it. Your server can read them, and the sites see those visits. On by default on
+  computers; to stop it, turn off **Load the next pages while I read** on the Express page. See
   [How SkyMux works](docs/how-it-works.md#load-the-next-pages-while-you-read).
 - **Put your relay in several places.** Devices use the nearest one, and change by themselves when you
   travel, also in the middle of a flight. A website far away is reached through the relay close to it.

@@ -42,6 +42,8 @@ internal data class PackList(
     val hasWork: Boolean get() = choices.isOn || later.any { it.problem == null }
     val hasKept: Boolean get() = later.any { it.isKept && it.problem == null }
 
+    fun canLoadKept(isMetered: Boolean): Boolean = hasKept && (!isMetered || choices.keptOnMobileData)
+
     /** Whether a page waits that may load on a network of this kind. */
     fun canLoad(isMetered: Boolean): Boolean = later.any {
         it.problem == null && (!isMetered || if (it.isKept) choices.keptOnMobileData else choices.mobileData)

@@ -196,6 +196,9 @@ def it_works_while_skymux_is_on(relay_link):
     shell("input keyevent ENTER")
     tap("keep", 40)
     wait_for("it waits", 10, lambda: find("kept_cancel"))
+    # Off again since the search. Android counts the VPN itself as mobile data.
+    tap("kept_mobile_switch")
+    time.sleep(1)
     shell("input keyevent HOME")
     networks("wifi", "data")
     print("   ", wait_for("the notification after Wi-Fi was turned on", 120, lambda: "elicopter" in (notification() or "") and notification()))

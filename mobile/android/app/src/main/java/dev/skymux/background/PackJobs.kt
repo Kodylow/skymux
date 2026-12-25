@@ -7,20 +7,15 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.Build
 import dev.skymux.engine.SkyMuxBridge
-import dev.skymux.state.AppLogBuffer
-import dev.skymux.state.AppPrefs
-import dev.skymux.state.ArrivedPage
 import dev.skymux.state.CredentialStore
-import dev.skymux.state.EngineConfig
 import dev.skymux.state.PackList
 import dev.skymux.state.SavedPages
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** Has Android wake SkyMux to pack pages for a flight, on Wi-Fi unless mobile data is allowed, and never while roaming. */
+/** Has Android wake SkyMux to pack pages for a flight, on Wi-Fi unless mobile data is allowed. Never while roaming. */
 internal object PackJobs {
     private const val JOB_SOON = 7411
     private const val JOB_REPEAT = 7412
@@ -45,7 +40,10 @@ internal object PackJobs {
         if (jobs.getPendingJob(JOB_REPEAT)?.networkType != network) {
             jobs.schedule(job(context, JOB_REPEAT, network).setPeriodic(REPEAT_MS).setRequiresBatteryNotLow(true).build())
         }
-        if (soon) scheduleSoon(context, jobs, list, network)
+        if (soon) {
+            scheduleSoon(context, jobs, list, network)
+            KeptWhileOn.listChanged(context)
+        }
     }
 
     private fun scheduleSoon(context: Context, jobs: JobScheduler, list: PackList, usual: Int) {
@@ -72,31 +70,16 @@ internal object PackJobs {
 
 class PackService : JobService() {
     override fun onStartJob(params: JobParameters): Boolean {
-        thread(name = "pack") {
-            val before = SavedPages.readPackListNow(this)?.arrived.orEmpty()
-            try {
-                pack(params)
-            } catch (e: Exception) {
-                AppLogBuffer.log("PAGES", "Packing failed: ${e.javaClass.simpleName}")
-            } catch (e: LinkageError) {
-                AppLogBuffer.log("PAGES", "Packing failed: ${e.javaClass.simpleName}")
-            } finally {
-                finish(params, before)
-            }
-        }
+        thread(name = "pack") { finish(params, PackRound.load(this, isMetered(params))) }
         return true
     }
 
-    /** Says which pages are here, and has Android try again for those that still have to load. */
-    private fun finish(params: JobParameters, before: List<ArrivedPage>) {
-        val list = SavedPages.readPackListNow(this)
-        if (list == null || AppPrefs(this).passEnded()) return jobFinished(params, false)
-        // Pages that came earlier are in there too, because nobody has opened them yet.
-        if (!before.containsAll(list.arrived)) PageNotifications.tell(this, list.arrived)
-        val canRetry = list.canLoad(isMetered(params))
+    /** Has Android try again for pages that still have to load. */
+    private fun finish(params: JobParameters, list: PackList?) {
+        val canRetry = list != null && list.canLoad(isMetered(params))
         jobFinished(params, canRetry)
         // What is left waits for another kind of network than this job did.
-        if (!canRetry && list.canLoad(isMetered = false)) PackJobs.arrange(this, list, soon = true)
+        if (list != null && !canRetry && list.canLoad(isMetered = false)) PackJobs.arrange(this, list, soon = true)
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
@@ -105,17 +88,8 @@ class PackService : JobService() {
         return true
     }
 
-    private fun pack(params: JobParameters) {
-        val config = CredentialStore(this).loadConfig() ?: return
-        CredentialStore.validateForVpnStart(config)
-        val report = SavedPages.pack(this, EngineConfig.relay(this, config).toString(), isMetered(params))
-        // Counts only: what someone reads doesn't belong in a log.
-        AppLogBuffer.log("PAGES", if (report == null) "Packing did not start" else "Packing ended: $report")
-    }
-
     private fun isMetered(params: JobParameters): Boolean {
         val networks = getSystemService(ConnectivityManager::class.java)
-        val capabilities = networks.getNetworkCapabilities(params.network ?: networks.activeNetwork)
-        return capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+        return PackRound.isMetered(networks.getNetworkCapabilities(params.network ?: networks.activeNetwork))
     }
 }

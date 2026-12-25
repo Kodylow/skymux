@@ -37,6 +37,8 @@ const KEPT_FOR: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 const PARALLEL: usize = 2;
 /// A round trip longer than this is a satellite far away, where every byte is needed for reading.
 const GOOD_LINK_MS: f64 = 350.0;
+/// Stories from each page.
+const MAX_PER_PAGE: usize = 12;
 const MAX_PACKED_PAGES: usize = 100;
 const MAX_PACKED_BYTES: u64 = 50 * 1024 * 1024;
 /// About what one packed page takes, for making room in advance.
@@ -213,7 +215,7 @@ impl Packer {
                     let html: Vec<u8> = pieces.into_iter().flatten().flatten().collect();
                     let accept =
                         |link: &str| read_page_address(link).filter(|link| !list.skips(link));
-                    story_links(url, &String::from_utf8_lossy(&html), accept)
+                    story_links(url, &String::from_utf8_lossy(&html), MAX_PER_PAGE, accept)
                 })
                 .collect();
             let mut stories = take_turns(per_page);

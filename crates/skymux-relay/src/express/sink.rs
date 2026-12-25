@@ -12,6 +12,8 @@ use tokio::time::Instant;
 const RESUME_WINDOW: Duration = Duration::from_secs(30);
 /// Bytes of the document that wait here while pictures are being sent, so that the link stays busy.
 pub(super) const MAX_UNREAD: usize = 16 * 1024;
+/// Pictures that one browser may ask for. The rest come in their turn.
+const MAX_ASKED: usize = 1000;
 /// Compressed bytes in one page.
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
 
@@ -62,8 +64,11 @@ impl PageSink {
 
     /// The browser wants this picture now. Asking for one that the page does not list does nothing.
     pub(super) fn ask(&self, name: u64) {
-        if self.pictures().contains(&name) {
-            self.asked.send_if_modified(|asked| asked.insert(name));
+        // A browser that has the text already asks before the page is loaded here.
+        let is_early = self.page.borrow().text_len.is_none();
+        if is_early || self.pictures().contains(&name) {
+            self.asked
+                .send_if_modified(|asked| asked.len() < MAX_ASKED && asked.insert(name));
         }
     }
 
@@ -96,10 +101,14 @@ impl PageSink {
             .send_modify(|p| p.text_len = Some(p.document.len()));
     }
 
-    /// Returns once nobody has been reading for [`RESUME_WINDOW`].
-    pub(super) async fn abandoned(&self) {
+    /// Returns once nobody has been reading for [`RESUME_WINDOW`], or at once if nobody asked for
+    /// these pages, so that no more are loaded once their reader has turned that off.
+    pub(super) async fn abandoned(&self, is_ahead: bool) {
         loop {
             self.page.closed().await;
+            if is_ahead {
+                return;
+            }
             tokio::time::sleep(RESUME_WINDOW).await;
             if self.page.is_closed() {
                 return;
