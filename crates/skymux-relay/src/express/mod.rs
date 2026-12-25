@@ -7,6 +7,7 @@
 //! Each page is built once into memory by a task of its own, and streams read from there. A client
 //! whose stream broke off reads on from where it was.
 
+mod ahead;
 mod answers;
 #[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
 mod browser;
@@ -49,7 +50,6 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::sync::watch;
 
-const BUILD_DEADLINE: Duration = Duration::from_secs(20);
 /// Ends a page whose reader has stopped reading. A whole page needs under a third of this at
 /// 0.36 Mbps.
 const MAX_PAGE_LIFETIME: Duration = Duration::from_secs(5 * 60);
@@ -125,12 +125,18 @@ fn open_page(
     let (sink, rx) = PageSink::new(owner);
     let sink = Arc::new(sink);
     let opened = sink.clone();
+    let is_ahead = !req.ahead.is_empty();
     pages.insert(id, sink.clone());
     drop(pages);
     tokio::spawn(async move {
         let building = async {
+            if is_ahead {
+                ahead::build(req, origin, &sink).await;
+                sink.page.send_modify(|page| page.done = true);
+                return std::future::pending::<()>().await;
+            }
             let built =
-                tokio::time::timeout(BUILD_DEADLINE, build::build(req, origin, &sink)).await;
+                tokio::time::timeout(build::BUILD_DEADLINE, build::build(req, origin, &sink)).await;
             // The pictures go at the pace of the link, however slow.
             let built = match built {
                 Ok(Ok(Some(pictures))) => {
@@ -155,7 +161,7 @@ fn open_page(
         };
         tokio::select! {
             () = building => {}
-            () = sink.abandoned() => {}
+            () = sink.abandoned(is_ahead) => {}
             // Already out of the map, where a new page may have taken this one's id.
             () = sink.evicted.notified() => return,
             () = tokio::time::sleep(MAX_PAGE_LIFETIME) => {}
@@ -183,7 +189,7 @@ pub(crate) async fn answer(
 /// What the stream with this request is for.
 pub(crate) fn purpose(request: &[u8]) -> Purpose {
     match serde_json::from_slice::<ExpressRequest>(request) {
-        Ok(request) if request.is_ahead => Purpose::Background,
+        Ok(request) if !request.ahead.is_empty() => Purpose::Background,
         _ => Purpose::Ordinary,
     }
 }
@@ -198,7 +204,7 @@ pub(crate) async fn serve(
     let mut out = &stream.send;
     let request = serde_json::from_slice::<ExpressRequest>(&request);
     let plays = matches!(&request, Ok(request) if request.plays_video);
-    let is_ahead = matches!(&request, Ok(request) if request.is_ahead);
+    let is_ahead = matches!(&request, Ok(request) if !request.ahead.is_empty());
     if !plays && !is_ahead {
         stream.send.mark_as_page();
     }

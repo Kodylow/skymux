@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use url::Url;
 
 /// Every page shares this address, so nothing in one may run, or load anything but the pictures
@@ -162,6 +162,17 @@ pub(super) type OnText = oneshot::Sender<Vec<StoredPiece>>;
 /// The text of a page that nobody has opened yet.
 pub(super) type EarlyText = Arc<Vec<StoredPiece>>;
 
+/// The texts of several pages that nobody has opened yet.
+pub(super) struct AheadPages {
+    pub(super) addresses: Vec<String>,
+    /// What the pictures will be called.
+    pub(super) picture_key: [u8; 16],
+    /// Gets each page that is here whole, with its place in `addresses`.
+    pub(super) done: mpsc::UnboundedSender<(usize, Vec<StoredPiece>)>,
+    /// The next one so far.
+    pub(super) text: Vec<StoredPiece>,
+}
+
 pub(super) enum Output<'a> {
     Browser {
         local: &'a mut TcpStream,
@@ -177,8 +188,7 @@ pub(super) enum Output<'a> {
         on_text: Option<OnText>,
     },
     Keep(Vec<StoredPiece>),
-    /// Only the text, whose pictures will have names under this key.
-    Ahead(Vec<StoredPiece>, [u8; 16]),
+    Ahead(AheadPages),
 }
 
 /// Unpacks a page and passes it on as it arrives.
@@ -217,7 +227,7 @@ impl<'a> PageWriter<'a> {
     pub(super) fn picture_key(&self) -> Option<[u8; 16]> {
         match self.output {
             Output::Browser { pictures, .. } => pictures.key(),
-            Output::Ahead(_, key) => Some(key),
+            Output::Ahead(ref pages) => Some(pages.picture_key),
             Output::Keep(_) => None,
         }
     }
@@ -275,9 +285,12 @@ impl<'a> PageWriter<'a> {
         self.known.ids(page_id)
     }
 
-    /// Whether nobody has asked for the page yet.
-    pub(super) fn is_ahead(&self) -> bool {
-        matches!(self.output, Output::Ahead(..))
+    /// The pages that nobody has asked for yet, if these are such.
+    pub(super) fn ahead(&self) -> Vec<String> {
+        match &self.output {
+            Output::Ahead(pages) => pages.addresses.clone(),
+            Output::Browser { .. } | Output::Keep(_) => Vec::new(),
+        }
     }
 
     /// Whether the page goes to this device's storage instead of a browser.
@@ -313,6 +326,16 @@ impl<'a> PageWriter<'a> {
                     Some(known)
                 }
                 Piece::Bar => None,
+                Piece::EndOf(place) => {
+                    let Output::Ahead(pages) = &mut self.output else {
+                        bail!("several pages where one was wanted");
+                    };
+                    // The cap is for one page.
+                    self.size = 0;
+                    // Fails only if nobody wants them any more, which ends this too.
+                    let _ = pages.done.send((place, std::mem::take(&mut pages.text)));
+                    continue;
+                }
             };
             match &mut self.output {
                 Output::Browser {
@@ -347,7 +370,8 @@ impl<'a> PageWriter<'a> {
                         .await?;
                     seen.extend(content);
                 }
-                Output::Keep(kept) | Output::Ahead(kept, _) => kept.push(content),
+                Output::Keep(kept) => kept.push(content),
+                Output::Ahead(pages) => pages.text.push(content),
             }
         }
         Ok(())
@@ -383,11 +407,7 @@ impl<'a> PageWriter<'a> {
     /// The whole page, when it was to be kept.
     pub(super) fn into_kept(self) -> Option<Vec<StoredPiece>> {
         match self.output {
-            Output::Keep(kept) | Output::Ahead(kept, _)
-                if self.pieces.is_empty() && !kept.is_empty() =>
-            {
-                Some(kept)
-            }
+            Output::Keep(kept) if self.pieces.is_empty() && !kept.is_empty() => Some(kept),
             _ => None,
         }
     }

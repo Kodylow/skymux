@@ -300,7 +300,7 @@ fn unpack(packed: impl BufRead, limits: &Limits) -> Option<Vec<StoredPiece>> {
                 Piece::New(content) => Some(content),
                 Piece::Bar => None,
                 // A saved page has nothing to refer to.
-                Piece::Known(_) => return None,
+                Piece::Known(_) | Piece::EndOf(_) => return None,
             });
         }
         if size > limits.bytes || pieces.len() > limits.pieces {

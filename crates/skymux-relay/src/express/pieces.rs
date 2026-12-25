@@ -4,6 +4,7 @@ use skymux_proto::express::{piece_id, write_bar, write_known_piece, write_new_pi
 use skymux_proto::express::{ExpressRequest, MAX_KNOWN_PIECES};
 use std::collections::HashMap;
 use std::io::Write;
+use zstd::zstd_safe::CParameter;
 
 /// Marks where the client's bar goes. Comments in the page itself are removed.
 pub(super) const BAR_MARK: &str = "<!--skymux-bar-->";
@@ -85,6 +86,18 @@ impl Compressor {
         zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL).map(Self)
     }
 
+    /// For pages that repeat each other over a long distance. Finds that with tables of 2 MB, where
+    /// [`Compressor::new`] takes about 50 MB, because this one lives for as long as someone reads.
+    pub(super) fn for_many() -> std::io::Result<Self> {
+        let mut out = zstd::stream::write::Encoder::new(Vec::new(), ZSTD_LEVEL)?;
+        out.set_parameter(CParameter::WindowLog(22))?;
+        out.set_parameter(CParameter::HashLog(17))?;
+        out.set_parameter(CParameter::ChainLog(18))?;
+        out.set_parameter(CParameter::EnableLongDistanceMatching(true))?;
+        out.set_parameter(CParameter::LdmHashLog(17))?;
+        Ok(Self(out))
+    }
+
     pub(super) fn add(&mut self, content: &[u8]) -> std::io::Result<Vec<u8>> {
         self.0.write_all(content)?;
         self.0.flush()?;
@@ -109,7 +122,7 @@ mod tests {
             user_agent: String::new(),
             accept_language: String::new(),
             is_for_later: false,
-            is_ahead: false,
+            ahead: Vec::new(),
             known,
             picture_key: None,
             wanted_picture: None,
@@ -152,9 +165,30 @@ mod tests {
                 }
                 Piece::Known(place) => whole.extend_from_slice(&had[place]),
                 Piece::Bar => whole.extend_from_slice(BAR_MARK.as_bytes()),
+                Piece::EndOf(_) => unreachable!("one page"),
             }
         }
         assert!(whole == new.as_bytes());
         assert!(sent < 4 * MAX_PIECE, "sent {sent} of {} bytes", new.len());
+    }
+
+    #[test]
+    fn what_many_pages_share_goes_out_once() {
+        let mut seed = 1u64;
+        let mut noise = |len: usize| -> Vec<u8> {
+            let mut next = || {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                (seed >> 56) as u8
+            };
+            std::iter::repeat_with(&mut next).take(len).collect()
+        };
+        let layout = noise(250_000);
+        let mut out = Compressor::for_many().unwrap();
+        let mut sizes = Vec::new();
+        for _ in 0..12 {
+            let page = [&layout[..], &noise(8_000)].concat();
+            sizes.push(out.add(&page).unwrap().len());
+        }
+        assert!(sizes[1..].iter().all(|n| *n < 10_000), "{sizes:?}");
     }
 }

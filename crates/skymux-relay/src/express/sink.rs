@@ -101,10 +101,14 @@ impl PageSink {
             .send_modify(|p| p.text_len = Some(p.document.len()));
     }
 
-    /// Returns once nobody has been reading for [`RESUME_WINDOW`].
-    pub(super) async fn abandoned(&self) {
+    /// Returns once nobody has been reading for [`RESUME_WINDOW`], or at once if nobody asked for
+    /// these pages, so that no more are loaded once their reader has turned that off.
+    pub(super) async fn abandoned(&self, is_ahead: bool) {
         loop {
             self.page.closed().await;
+            if is_ahead {
+                return;
+            }
             tokio::time::sleep(RESUME_WINDOW).await;
             if self.page.is_closed() {
                 return;

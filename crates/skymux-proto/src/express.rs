@@ -24,6 +24,8 @@ pub const REPLY: u8 = 1;
 /// First byte of an answer that is a video, in WebM. The rest comes for as long as it plays.
 pub const VIDEO: u8 = 2;
 
+/// Most addresses a request may name in [`ExpressRequest::ahead`].
+pub const MAX_AHEAD: usize = 12;
 /// Most pieces a request may name.
 pub const MAX_KNOWN_PIECES: usize = 1000;
 
@@ -38,9 +40,10 @@ pub struct ExpressRequest {
     pub accept_language: String,
     /// The page is for later, so nobody waits for it and it needs no previews of its images.
     pub is_for_later: bool,
-    /// Nobody has asked for the page yet. Only its text comes, and it waits for everything else that
-    /// the connection carries.
-    pub is_ahead: bool,
+    /// Addresses that nobody has asked for yet, in place of `url`. Only their texts come, each ended
+    /// by [`Piece::EndOf`], and they wait for everything else that the connection carries. In one
+    /// document, because pages of one site repeat much of each other.
+    pub ahead: Vec<String>,
     /// The [`piece_id`]s of an earlier copy, which [`Piece::Known`] counts into.
     pub known: Vec<u64>,
     /// Give pictures [`picture_address`]es under this key, and send them after the text as
@@ -135,12 +138,16 @@ pub enum Piece {
     Known(usize),
     /// Where the client puts its own bar, which says how old the page is.
     Bar,
+    /// All since the last of these is the text of the page at this place in
+    /// [`ExpressRequest::ahead`]. They come in any order, and those that did not load never do.
+    EndOf(usize),
 }
 
 const TAG_NEW: u8 = 0;
 const TAG_KNOWN: u8 = 1;
 const TAG_BAR: u8 = 2;
-/// A tag and a little-endian `u32`: the length of a new piece, or the place of a known one.
+const TAG_END_OF: u8 = 3;
+/// A tag and a little-endian `u32`: the length of a new piece, or the place of a known one or a page.
 const PIECE_HEADER: usize = 5;
 
 /// Append a [`Piece::New`] to `out`.
@@ -157,6 +164,11 @@ pub fn write_known_piece(place: usize, out: &mut Vec<u8>) {
 /// Append a [`Piece::Bar`] to `out`.
 pub fn write_bar(out: &mut Vec<u8>) {
     write_header(TAG_BAR, 0, out);
+}
+
+/// Append a [`Piece::EndOf`] to `out`.
+pub fn write_end_of(place: usize, out: &mut Vec<u8>) {
+    write_header(TAG_END_OF, place, out);
 }
 
 fn write_header(tag: u8, value: usize, out: &mut Vec<u8>) {
@@ -202,6 +214,7 @@ impl PieceReader {
                 }
                 TAG_KNOWN => Piece::Known(value),
                 TAG_BAR => Piece::Bar,
+                TAG_END_OF => Piece::EndOf(value),
                 _ => return Err(BadPiece),
             });
         }
@@ -244,6 +257,7 @@ mod tests {
         write_bar(&mut wire);
         write_known_piece(7, &mut wire);
         write_new_piece(b"", &mut wire);
+        write_end_of(3, &mut wire);
         let mut reader = PieceReader::default();
         let mut pieces = Vec::new();
         for byte in &wire {
@@ -255,6 +269,7 @@ mod tests {
             Piece::Bar,
             Piece::Known(7),
             Piece::New(Vec::new()),
+            Piece::EndOf(3),
         ];
         assert_eq!(pieces, expected);
         assert!(reader.is_empty());
