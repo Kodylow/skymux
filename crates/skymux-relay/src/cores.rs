@@ -15,14 +15,14 @@ static CPU: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(
 /// The shares of people who have pages or work here.
 static SHARES: LazyLock<Mutex<HashMap<Owner, Weak<Semaphore>>>> = LazyLock::new(Mutex::default);
 
-/// One person's part of the cores, for all of their pages together. Work waits for it before it
+/// One person's part of the cores, for all of their pages and installs together. Work waits for it before it
 /// queues for a core, so a person with much to do never has more than this ahead of others.
 #[derive(Clone)]
-pub(super) struct CpuShare(Arc<Semaphore>);
+pub(crate) struct CpuShare(Arc<Semaphore>);
 
 impl CpuShare {
     /// All cores but one, so that somebody else's page can start at once.
-    pub(super) fn of(owner: &Owner) -> Self {
+    pub(crate) fn of(owner: &Owner) -> Self {
         let mut shares = SHARES.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(share) = shares.get(owner).and_then(Weak::upgrade) {
             return Self(share);
@@ -33,7 +33,7 @@ impl CpuShare {
         Self(share)
     }
 
-    pub(super) async fn run<T: Send + 'static>(
+    pub(crate) async fn run<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Option<T> {

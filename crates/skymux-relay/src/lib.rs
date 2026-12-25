@@ -8,6 +8,7 @@ mod bridge;
 mod calls;
 mod carrier;
 mod config;
+mod cores;
 mod detour;
 mod device_token;
 mod dns;

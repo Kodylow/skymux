@@ -51,6 +51,8 @@ pub(super) async fn pass_on(
             request.push_str(&format!("{name}: {value}\r\n"));
         }
     }
+    // Without a length, it would count as the next request on this connection.
+    let body = if method == "POST" { body } else { &[] };
     if method == "POST" {
         request.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }

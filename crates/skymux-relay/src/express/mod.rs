@@ -12,7 +12,6 @@ mod answers;
 #[cfg_attr(not(target_os = "linux"), path = "no_browser.rs")]
 mod browser;
 mod build;
-mod cpu;
 mod css;
 mod described;
 mod forms;

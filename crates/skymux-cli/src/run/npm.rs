@@ -145,6 +145,30 @@ struct Config {
     other_scopes: BTreeSet<String>,
 }
 
+impl Config {
+    /// Whether the relay may see this. An address can hold a password, and packages of other scopes are
+    /// nobody's business.
+    fn may_tell(&self, need: &Need) -> bool {
+        let is_public = |name: &str| {
+            let scope = name.split('/').next().unwrap_or("");
+            !self.other_scopes.contains(scope)
+        };
+        // `npm:other@^1` is another package.
+        let other = need.range.strip_prefix("npm:");
+        let (other, range) = match other.map(|other| (other, other.rfind('@'))) {
+            Some((other, Some(at))) if at > 0 => (&other[..at], &other[at + 1..]),
+            Some((other, _)) => (other, ""),
+            None => ("", &*need.range),
+        };
+        // Neither a range nor a tag has any of these. Folders and all kinds of addresses do.
+        let is_address = |text: &str| text.contains(['/', '\\', ':', '@', '#', '%', '?']);
+        let is_name = !other
+            .trim_start_matches('@')
+            .contains([':', '@', '#', '%', '?']);
+        is_public(&need.name) && is_public(other) && is_name && !is_address(range)
+    }
+}
+
 async fn read_config(npm: &OsStr) -> Result<Config> {
     let mut command = Command::new(npm);
     command.args(["config", "list", "--json"]);
@@ -285,12 +309,8 @@ fn what_is_needed(
         if_needed.extend(lock.packages.values().flat_map(Manifest::needs));
         if_needed.extend(known);
     }
-    let is_public = |need: &Need| {
-        let scope = need.name.split('/').next().unwrap_or("");
-        !config.other_scopes.contains(scope)
-    };
-    wanted.retain(is_public);
-    if_needed.retain(is_public);
+    wanted.retain(|need| config.may_tell(need));
+    if_needed.retain(|need| config.may_tell(need));
     Ok(PackagesRequest {
         wanted: wanted.into_iter().collect(),
         if_needed: if_needed.into_iter().collect(),
@@ -355,6 +375,38 @@ mod tests {
     }
 
     #[test]
+    fn the_relay_hears_no_address_and_no_private_name() {
+        let config = Config {
+            node: String::new(),
+            other_scopes: BTreeSet::from(["@work".to_string()]),
+        };
+        for (name, range) in [
+            ("a", "^1.2 || >=3 <4.0.0-rc.1"),
+            ("a", ""),
+            ("a", "next"),
+            ("a", "npm:b"),
+            ("a", "npm:@types/b@~1"),
+        ] {
+            assert!(config.may_tell(&need(name, range)), "{name} {range}");
+        }
+        for (name, range) in [
+            ("@work/a", "1"),
+            ("a", "npm:@work/b@1"),
+            ("a", "npm:@work/b"),
+            ("a", " npm:@work/b@1"),
+            ("a", "npm:b@https://me:secret@c.example/d"),
+            ("a", "npm:https://me:secret@c.example"),
+            ("a", "git+https://me:secret@b.example/c.git"),
+            ("a", "git@b.example:c/d"),
+            ("a", "me/private"),
+            ("a", "file:private"),
+            ("a", "..\\private"),
+        ] {
+            assert!(!config.may_tell(&need(name, range)), "{name} {range}");
+        }
+    }
+
+    #[test]
     fn only_what_is_new_is_looked_up() {
         let folder = std::env::temp_dir().join(format!("skymux-npm-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -368,7 +420,8 @@ mod tests {
 
         write(
             "package.json",
-            r#"{"dependencies": {"a": "^1", "@work/b": "1"}, "devDependencies": {"c": "~2"}}"#,
+            r#"{"dependencies": {"a": "^1", "@work/b": "1", "f": "https://me:secret@g.example/f.tgz"},
+            "devDependencies": {"c": "~2"}}"#,
         );
         let request = read().unwrap();
         assert_eq!(

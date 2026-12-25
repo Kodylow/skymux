@@ -67,6 +67,7 @@
         "vsock",
         "origin",
         "owner",
+        "cores",
         "dns",
         "edge",
         "bridge",

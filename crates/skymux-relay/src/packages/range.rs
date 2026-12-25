@@ -3,6 +3,9 @@
 use semver::{BuildMetadata, Prerelease, Version};
 use std::cmp::Ordering;
 
+/// Longest range to read. Each release of a package is held against the whole of it.
+const MAX_BYTES: usize = 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Op {
     Less,
@@ -223,9 +226,17 @@ fn read_all_of(text: &str) -> Option<Vec<Bound>> {
 impl Range {
     /// `None` if this is something else, such as a tag or an address.
     pub(super) fn read(text: &str) -> Option<Self> {
+        if text.len() > MAX_BYTES {
+            return None;
+        }
         // npm leaves out alternatives that make no sense as long as one does.
         let sets: Vec<_> = text.split("||").filter_map(read_all_of).collect();
         (!sets.is_empty()).then_some(Self(sets))
+    }
+
+    /// About how many comparisons [`Self::holds`] takes.
+    pub(super) fn size(&self) -> usize {
+        self.0.iter().map(|bounds| 1 + bounds.len()).sum()
     }
 
     /// Whether `version` will do. A test version will only if a bound names one of the same release,

@@ -3,6 +3,7 @@
 use super::typing::Typing;
 use anyhow::{Context, Result};
 use rustix::fs::OFlags;
+use rustix::io::{fcntl_setfd, FdFlags};
 use rustix::process::{ioctl_tiocsctty, kill_process, setsid, Pid, Signal};
 use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
 use rustix::stdio::{stdin, stdout};
@@ -91,7 +92,9 @@ fn write_all(mut to: File) -> mpsc::UnboundedSender<Vec<u8>> {
 
 /// Runs `command` in a new terminal of the same size.
 fn start(mut command: Command, window: Winsize) -> Result<(std::process::Child, OwnedFd)> {
-    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)?;
+    let ours = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+    // A Mac can't do this while opening. The program must not hold our end, or it never sees it close.
+    fcntl_setfd(&ours, FdFlags::CLOEXEC)?;
     grantpt(&ours)?;
     unlockpt(&ours)?;
     let name = ptsname(&ours, Vec::new())?;

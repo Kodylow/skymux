@@ -4,22 +4,25 @@
 
 mod list;
 mod range;
+mod search;
 
+use crate::cores::CpuShare;
 use crate::edge::{build_edge_http_request, check_allowed_addrs, OriginFetcher};
 use crate::origin::Way;
 use crate::owner::Owner;
 use crate::session::RelayStream;
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use bytes::Bytes;
-use list::PackageList;
-use semver::Version;
+use list::{PackageList, Text};
+use search::{Search, TOO_LATE, TOO_MANY};
 use skymux_net::Head;
 use skymux_proto::packages::{
-    Need, PackageVersions, PackagesReply, PackagesRequest, MAX_REQUEST_BYTES, PACKAGES, WANTED,
+    PackageVersions, PackagesReply, PackagesRequest, MAX_REQUEST_BYTES, PACKAGES, WANTED,
 };
 use skymux_proto::{EdgeRequest, Frame, MAX_CHUNK_LEN};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
@@ -31,39 +34,45 @@ const SHORT_LIST: &str = "application/vnd.npm.install-v1+json";
 /// Installs to work out at once, for everyone and for one person.
 const PARALLEL: usize = 8;
 const PARALLEL_PER_PERSON: usize = 2;
+/// Requests of one person that wait for their turn. They stay packed until then.
+const WAITING_PER_PERSON: usize = 6;
 const DEADLINE: Duration = Duration::from_secs(60);
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(6);
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
 /// Lists that one install loads at once. The relay keeps 16 idle connections to a website.
 const LOADS: usize = 16;
-/// Most packages in one install.
-const MAX_PACKAGES: usize = 5000;
-const MAX_NAME_BYTES: usize = 214;
+/// And for everyone. A list stays in memory as it came until its turn to be unpacked.
+const ALL_LOADS: usize = 32;
 const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 96 * 1024 * 1024;
+/// What the lists of one search may add up to, unpacked.
+const MAX_READ_BYTES: usize = 2 * 1024 * 1024 * 1024;
 /// How old a list may be. The registry itself lets others keep one for as long.
 const FRESH_FOR: Duration = Duration::from_secs(5 * 60);
 const MAX_KEPT_BYTES: usize = 64 * 1024 * 1024;
 
 const UNREADABLE: &str = "The SkyMux server could not read the request.";
-const TOO_LATE: &str = "Looking up the packages took too long.";
-const TOO_MANY: &str = "That is more packages than the SkyMux server looks up at once.";
+const TOO_BUSY: &str = "The SkyMux server is still busy with your other installs.";
+const BROKEN: &str = "Looking up the packages failed on the SkyMux server.";
 
 static SLOTS: Semaphore = Semaphore::const_new(PARALLEL);
 /// Unpacking a list takes up to 100 MB for a moment.
 static UNPACKING: Semaphore = Semaphore::const_new(2);
+static LOADING: Semaphore = Semaphore::const_new(ALL_LOADS);
 
 /// The places of everyone who has an install under way.
 static PEOPLE: LazyLock<Mutex<HashMap<String, Arc<Semaphore>>>> = LazyLock::new(Mutex::default);
 
-fn places_of(person: String) -> Arc<Semaphore> {
+/// `None` if this person has enough waiting. Whoever holds the answer counts.
+fn places_of(person: String) -> Option<Arc<Semaphore>> {
     let mut people = lock(&PEOPLE);
     // Nobody waits for these.
     people.retain(|_, places| Arc::strong_count(places) > 1);
-    let places = people.entry(person);
-    places
-        .or_insert_with(|| Arc::new(Semaphore::new(PARALLEL_PER_PERSON)))
-        .clone()
+    let places = people
+        .entry(person)
+        .or_insert_with(|| Arc::new(Semaphore::new(PARALLEL_PER_PERSON)));
+    let is_free = Arc::strong_count(places) <= PARALLEL_PER_PERSON + WAITING_PER_PERSON;
+    is_free.then(|| places.clone())
 }
 
 fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -111,32 +120,17 @@ impl Kept {
     }
 }
 
-/// Whether the registry could have a package of this name. It becomes part of an address.
-fn is_name(name: &str) -> bool {
-    let is_part = |part: &str| {
-        let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~');
-        !part.is_empty() && !part.starts_with('.') && part.bytes().all(allowed)
-    };
-    name.len() <= MAX_NAME_BYTES
-        && match name.strip_prefix('@').map(|scoped| scoped.split_once('/')) {
-            Some(Some((scope, name))) => is_part(scope) && is_part(name),
-            Some(None) => false,
-            None => is_part(name),
-        }
+/// One search, for all the lists that it loads.
+#[derive(Clone)]
+struct Loader {
+    origin: OriginFetcher,
+    share: CpuShare,
+    /// How much it has unpacked.
+    read: Arc<AtomicUsize>,
 }
 
-/// The package and the range that npm looks up, which for `npm:other@^1` is another package.
-fn resolve_alias<'a>(name: &'a str, range: &'a str) -> (&'a str, &'a str) {
-    let Some(other) = range.trim().strip_prefix("npm:") else {
-        return (name, range);
-    };
-    match other.rfind('@').filter(|at| *at > 0) {
-        Some(at) => (&other[..at], &other[at + 1..]),
-        None => (other, "*"),
-    }
-}
-
-async fn load_list(origin: &OriginFetcher, name: &str) -> Result<Arc<PackageList>> {
+async fn load_list(loader: &Loader, name: &str) -> Result<Arc<PackageList>> {
+    let origin = &loader.origin;
     if let Some(list) = lock(&KEPT).get(name) {
         return Ok(list);
     }
@@ -152,172 +146,86 @@ async fn load_list(origin: &OriginFetcher, name: &str) -> Result<Arc<PackageList
     let addrs = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await??;
     check_allowed_addrs(&addrs, &origin.config.egress_policy)?;
     let way = Way::Direct(&addrs);
+    let place = LOADING.acquire().await?;
     let raw = origin.upstream.fetch(&request, way, MAX_LIST_BYTES).await?;
     let head = Head::parse(&raw).context("not HTTP")?;
     ensure!(head.status() == Some(200), "status {:?}", head.status());
     let is_packed = head.header("content-encoding").is_some();
     let start = head.body_start();
-    let _turn = UNPACKING.acquire().await?;
-    let list = tokio::task::spawn_blocking(move || -> Result<PackageList> {
-        if !is_packed {
-            return Ok(PackageList::read(&raw[start..])?);
-        }
-        let mut json = Vec::new();
-        let unpacked = flate2::read::MultiGzDecoder::new(&raw[start..]);
-        let len = unpacked.take(MAX_UNPACKED_BYTES).read_to_end(&mut json)?;
-        ensure!((len as u64) < MAX_UNPACKED_BYTES, "the list is too long");
-        Ok(PackageList::read(&json)?)
+    let turn = UNPACKING.acquire().await?;
+    let read = loader.read.clone();
+    let list = loader.share.run(move || -> Result<PackageList> {
+        // Held by the work itself, which goes on even if the search is given up.
+        let _held = (place, turn);
+        let mut unpacked = Vec::new();
+        let json = if is_packed {
+            let reader = flate2::read::MultiGzDecoder::new(&raw[start..]);
+            reader.take(MAX_UNPACKED_BYTES).read_to_end(&mut unpacked)?;
+            &unpacked[..]
+        } else {
+            &raw[start..]
+        };
+        read.fetch_add(json.len(), Ordering::Relaxed);
+        ensure!(
+            (json.len() as u64) < MAX_UNPACKED_BYTES,
+            "the list is too long"
+        );
+        Ok(PackageList::read(json)?)
     });
-    let list = Arc::new(list.await??);
+    let list = Arc::new(list.await.context("reading the list failed")??);
     lock(&KEPT).keep(name.to_string(), &list);
     Ok(list)
 }
 
-/// What npm does with a package that something asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Use {
-    /// It only checks which version goes with another package.
-    LooksAt,
-    Installs,
-}
-
-/// Follows the dependencies from what is wanted.
-struct Search {
-    node: Option<Version>,
-    /// `None` for a package that the registry doesn't have, or doesn't show to everyone.
-    lists: HashMap<String, Option<Arc<PackageList>>>,
-    /// What to choose once a list is here.
-    waiting: HashMap<String, BTreeSet<(String, Use)>>,
-    /// What counts only if something else needs the package.
-    if_needed: HashMap<String, BTreeSet<String>>,
-    chosen: BTreeMap<String, BTreeMap<usize, Use>>,
-    to_load: Vec<String>,
-}
-
-impl Search {
-    fn new(request: &PackagesRequest) -> Self {
-        let mut search = Self {
-            node: range::read_version(&request.node),
-            lists: HashMap::new(),
-            waiting: HashMap::new(),
-            if_needed: HashMap::new(),
-            chosen: BTreeMap::new(),
-            to_load: Vec::new(),
-        };
-        for need in &request.if_needed {
-            let (name, range) = resolve_alias(&need.name, &need.range);
-            let ranges = search.if_needed.entry(name.to_string()).or_default();
-            ranges.insert(range.to_string());
-        }
-        for Need { name, range } in &request.wanted {
-            search.need(name, range, Use::Installs);
-        }
-        search
-    }
-
-    fn need(&mut self, name: &str, range: &str, how: Use) {
-        let (name, range) = resolve_alias(name, range);
-        if !is_name(name) {
-            return;
-        }
-        if let Some(list) = self.lists.get(name) {
-            if let Some(list) = list.clone() {
-                self.choose(name, &list, range, how);
-            }
-            return;
-        }
-        if !self.waiting.contains_key(name) {
-            self.to_load.push(name.to_string());
-            let installed = self.if_needed.remove(name).unwrap_or_default();
-            let ranges = installed.into_iter().map(|range| (range, Use::Installs));
-            self.waiting.insert(name.to_string(), ranges.collect());
-        }
-        if let Some(ranges) = self.waiting.get_mut(name) {
-            ranges.insert((range.to_string(), how));
-        }
-    }
-
-    /// Takes every release that npm may choose, and what those need in turn. A release that was taken
-    /// already ends it, so circles do no harm.
-    fn choose(&mut self, name: &str, list: &Arc<PackageList>, range: &str, how: Use) {
-        for place in list.choose(range, self.node.as_ref()) {
-            let taken = self.chosen.entry(name.to_string()).or_default();
-            let before = taken.get(&place).copied();
-            if before >= Some(how) {
-                continue;
-            }
-            taken.insert(place, how);
-            let release = list.at(place);
-            if how == Use::Installs {
-                for (name, range) in &release.needs {
-                    self.need(name, range, how);
-                }
-            }
-            if before.is_none() {
-                for (name, range) in &release.peers {
-                    self.need(name, range, Use::LooksAt);
-                }
-            }
-        }
-    }
-
-    fn loaded(&mut self, name: String, list: Option<Arc<PackageList>>) {
-        let ranges = self.waiting.remove(&name).unwrap_or_default();
-        self.lists.insert(name.clone(), list.clone());
-        let Some(list) = list else { return };
-        for (range, how) in ranges {
-            self.choose(&name, &list, &range, how);
-        }
-    }
-
-    /// The chosen versions, starting with the latest release where it is among them.
-    fn result(self) -> Vec<PackageVersions> {
-        let mut found = Vec::new();
-        for (name, places) in self.chosen {
-            let Some(Some(list)) = self.lists.get(&name) else {
-                continue;
-            };
-            let latest = list.latest().filter(|latest| places.contains_key(latest));
-            let others = places.into_keys().filter(|place| Some(*place) != latest);
-            let all = latest.into_iter().chain(others);
-            found.push(PackageVersions {
-                starts_with_latest: latest.is_some(),
-                versions: all.map(|place| list.at(place).name.clone()).collect(),
-                name,
-            });
-        }
-        found
-    }
-}
-
-async fn search(request: PackagesRequest, origin: &OriginFetcher) -> PackagesReply {
-    let mut search = Search::new(&request);
+async fn search(
+    payload: Bytes,
+    loader: Loader,
+    until: Instant,
+) -> Result<Vec<PackageVersions>, &'static str> {
+    let start = move || -> Result<Search, &'static str> {
+        let request = read_request(&payload).map_err(|_| UNREADABLE)?;
+        let mut search = Search::new(&request, until);
+        search.go_on().map(|()| search)
+    };
+    let mut search = loader.share.run(start).await.ok_or(BROKEN)??;
     let mut loading = JoinSet::new();
     loop {
-        if search.lists.len() + search.waiting.len() > MAX_PACKAGES {
-            return PackagesReply::Failed(TOO_MANY.to_string());
-        }
         while loading.len() < LOADS {
             let Some(name) = search.to_load.pop() else {
                 break;
             };
-            let origin = origin.clone();
+            let loader = loader.clone();
             loading.spawn(async move {
-                let list = load_list(&origin, &name).await;
+                let list = load_list(&loader, &name).await;
                 (name, list)
             });
         }
         let Some(loaded) = loading.join_next().await else {
             break;
         };
-        let Ok((name, list)) = loaded else { continue };
-        if let Err(e) = &list {
-            // Without the name: a private relay writes down nothing about what people do.
-            warn!(error = %e, "could not read a list of versions");
+        let mut lists: Vec<(Text, _)> = Vec::new();
+        let mut next = Some(loaded);
+        while let Some(loaded) = next {
+            let (name, list) = loaded.map_err(|_| BROKEN)?;
+            if let Err(e) = &list {
+                // Without the name: a private relay writes down nothing about what people do.
+                warn!(error = %e, "could not read a list of versions");
+            }
+            lists.push((name, list.ok()));
+            next = loading.try_join_next();
         }
-        search.loaded(name, list.ok());
+        if loader.read.load(Ordering::Relaxed) > MAX_READ_BYTES {
+            return Err(TOO_MANY);
+        }
+        let go_on = move || -> Result<Search, &'static str> {
+            for (name, list) in lists {
+                search.loaded(name, list)?;
+            }
+            Ok(search)
+        };
+        search = loader.share.run(go_on).await.ok_or(BROKEN)??;
     }
-    PackagesReply::Versions(search.result())
+    Ok(search.result())
 }
 
 /// Whether `payload` is a request for this module.
@@ -330,25 +238,38 @@ fn read_request(payload: &[u8]) -> Result<PackagesRequest> {
     Ok(serde_json::from_slice(&json)?)
 }
 
-async fn reply(payload: Bytes, origin: &OriginFetcher, owner: &Owner) -> PackagesReply {
+async fn reply(
+    payload: Bytes,
+    origin: OriginFetcher,
+    owner: &Owner,
+    share: CpuShare,
+) -> PackagesReply {
     // An enclave has no way to the registry, and a sister relay passes on connections only.
     let person = owner.person().filter(|_| !origin.config.in_enclave);
     let Some(person) = person.filter(|_| origin.config.express_pages) else {
         return PackagesReply::TurnedOff;
     };
     let failed = |reason: &str| PackagesReply::Failed(reason.to_string());
-    let Ok(request) = read_request(&payload) else {
-        return failed(UNREADABLE);
+    let Some(places) = places_of(person) else {
+        return failed(TOO_BUSY);
     };
-    let places = places_of(person);
+    let until = Instant::now() + DEADLINE;
+    let loader = Loader {
+        origin,
+        share,
+        read: Arc::default(),
+    };
     let work = async {
         // These fail only for a closed semaphore, and nobody closes them.
         let _place = places.acquire().await;
         let _slot = SLOTS.acquire().await;
-        search(request, origin).await
+        search(payload, loader, until).await
     };
-    let found = tokio::time::timeout(DEADLINE, work).await;
-    found.unwrap_or_else(|_| failed(TOO_LATE))
+    let found = tokio::time::timeout_at(until.into(), work).await;
+    match found.unwrap_or(Err(TOO_LATE)) {
+        Ok(found) => PackagesReply::Versions(found),
+        Err(reason) => failed(reason),
+    }
 }
 
 /// Answers a request that arrived in a frame.
@@ -361,10 +282,13 @@ pub(crate) async fn serve(
     let out = &stream.send;
     out.mark_as_page();
     let sent = async {
-        let reply = reply(payload, &origin, &owner).await;
-        let json = serde_json::to_vec(&reply)?;
-        let packed = zstd::bulk::compress(&json, 12).map_err(|e| anyhow!(e))?;
-        let whole = Bytes::from([&[PACKAGES], &packed[..]].concat());
+        let share = CpuShare::of(&owner);
+        let reply = reply(payload, origin, &owner, share.clone()).await;
+        let pack = move || -> Result<Bytes> {
+            let packed = zstd::bulk::compress(&serde_json::to_vec(&reply)?, 12)?;
+            Ok(Bytes::from([&[PACKAGES], &packed[..]].concat()))
+        };
+        let whole = share.run(pack).await.context("packing failed")??;
         for start in (0..whole.len()).step_by(MAX_CHUNK_LEN) {
             out.ready().await;
             out.write(whole.slice(start..whole.len().min(start + MAX_CHUNK_LEN)))?;

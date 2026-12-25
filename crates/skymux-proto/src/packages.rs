@@ -19,6 +19,8 @@ pub const PACKAGES: u8 = 5;
 pub const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 /// Longest reply, unpacked.
 pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
+/// Most releases in a reply.
+pub const MAX_RELEASES: usize = 20_000;
 
 /// A package and the versions of it that will do, in npm's notation.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]

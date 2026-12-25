@@ -5,7 +5,8 @@
 //! echo comes, and removed if it doesn't come. The idea is from mosh (<https://mosh.org>).
 //!
 //! After Enter, an arrow or any other key, nobody knows yet whether letters are echoed: it may be a
-//! password. So nothing is drawn until the echo of one letter typed since has arrived.
+//! password. So nothing is drawn until the echo of one letter typed since has arrived. The same goes after
+//! any output that is more than an echo, because it may be the question for a password.
 
 use std::fmt::Write;
 use std::num::NonZeroU16;
@@ -26,8 +27,9 @@ struct Place {
 }
 
 struct Guess {
+    /// The letter's place, or the place that a backspace empties.
     at: Place,
-    /// Empty after a backspace.
+    /// `None` for a backspace.
     letter: Option<u8>,
     era: u64,
     since: Instant,
@@ -89,6 +91,10 @@ pub(super) struct Typing {
     /// How long an echo takes.
     delay: Duration,
     drawn: Vec<Place>,
+    /// The row of the cursor and the text before it, as of the last output.
+    line: (u16, String),
+    /// When guesses that cancel each other out, such as a letter and a backspace, count as having come true.
+    settles_at: Option<Instant>,
 }
 
 fn write_color(to: &mut String, color: Color, base: u8) {
@@ -142,6 +148,8 @@ impl Typing {
             began: None,
             delay: Duration::ZERO,
             drawn: Vec::new(),
+            line: (0, String::new()),
+            settles_at: None,
         }
     }
 
@@ -159,6 +167,17 @@ impl Typing {
                 ..guess.at
             },
         )
+    }
+
+    fn read_line(&self) -> (u16, String) {
+        let Place { row, col } = self.cursor();
+        let cells = (0..col).filter_map(|col| self.screen.screen().cell(row, col));
+        let cells = cells.filter(|cell| !cell.is_wide_continuation());
+        let texts = cells.map(|cell| match cell.contents() {
+            "" => " ",
+            text => text,
+        });
+        (row, texts.collect())
     }
 
     fn is_blank(&self, row: u16, col: u16) -> bool {
@@ -212,12 +231,8 @@ impl Typing {
                     .began
                     .is_some_and(|b| b.row == at.row && b.col < at.col) =>
             {
-                let at = Place {
-                    col: at.col - 1,
-                    ..at
-                };
-                self.guesses.retain(|guess| guess.at != at);
-                (at, None)
+                let col = at.col - 1;
+                (Place { col, ..at }, None)
             }
             _ => return self.start_era(),
         };
@@ -244,56 +259,54 @@ impl Typing {
         out
     }
 
-    /// Drops the guesses that came true, and all of them if one is wrong.
+    /// Drops the guesses that came true, or all of them if the output is anything but their echo.
     fn compare(&mut self, now: Instant) {
-        let cursor = self.cursor();
-        while let Some(guess) = self.guesses.first() {
-            let Place { row, col } = guess.at;
-            let waited = now.duration_since(guess.since);
-            let Some(letter) = guess.letter else {
-                // Nothing shows whether an erased place is empty already or still.
-                if waited < self.delay * 3 / 2 {
-                    return;
-                }
-                self.guesses.remove(0);
-                continue;
-            };
-            if row != cursor.row {
-                return self.give_up();
+        let line = self.read_line();
+        let (row, mut text) = std::mem::replace(&mut self.line, line);
+        self.settles_at = None;
+        let mut came_true = (text == self.line.1).then_some(0);
+        for (i, guess) in self.guesses.iter().enumerate() {
+            match guess.letter {
+                Some(letter) => text.push(letter.into()),
+                None => drop(text.pop()),
             }
-            let cell = self.screen.screen().cell(row, col);
-            let is_there = cell.is_some_and(|cell| {
-                cell.contents().as_bytes() == [letter] || (letter == b' ' && !cell.has_contents())
-            });
-            if is_there && cursor.col > col {
-                // A space looks like nothing, so it proves nothing.
-                if letter != b' ' {
-                    self.echoed_era = Some(guess.era);
-                    self.delay = if self.delay.is_zero() {
-                        waited
-                    } else {
-                        (self.delay * 3 + waited) / 4
-                    };
-                }
-                self.guesses.remove(0);
-            } else if is_there || self.is_blank(row, col) {
-                return;
+            if text != self.line.1 {
+                continue;
+            }
+            let settles_at = guess.since + self.delay * 3 / 2;
+            if came_true.is_none() || settles_at <= now {
+                came_true = Some(i + 1);
             } else {
-                return self.give_up();
+                self.settles_at.get_or_insert(settles_at);
+            }
+        }
+        let Some(count) = came_true.filter(|_| row == self.line.0) else {
+            self.give_up();
+            self.is_lost = false;
+            return;
+        };
+        for guess in self.guesses.drain(..count) {
+            // Other signs prove nothing: a question for a password may show each letter as a star.
+            if guess.letter.is_some_and(|l| l.is_ascii_alphanumeric()) {
+                self.echoed_era = Some(guess.era);
+                let waited = now.duration_since(guess.since);
+                self.delay = if self.delay.is_zero() {
+                    waited
+                } else {
+                    (self.delay * 3 + waited) / 4
+                };
             }
         }
     }
 
+    fn gives_up_at(&self) -> Option<Instant> {
+        let first = self.guesses.first()?;
+        Some(first.since + LONGEST_WAIT.max(self.delay * 3))
+    }
+
     /// When to call [`Self::tick`], if nothing happens before.
     pub(super) fn wake_at(&self) -> Option<Instant> {
-        let first = self.guesses.first()?;
-        Some(
-            first.since
-                + match first.letter {
-                    Some(_) => LONGEST_WAIT.max(self.delay * 3),
-                    None => self.delay * 3 / 2,
-                },
-        )
+        self.gives_up_at().into_iter().chain(self.settles_at).min()
     }
 
     /// Gives up on echoes that don't come.
@@ -302,11 +315,10 @@ impl Typing {
             return Vec::new();
         }
         let mut out = self.hide();
-        if self.guesses[0].letter.is_some() {
+        self.compare(now);
+        if self.gives_up_at().is_some_and(|at| at <= now) {
             self.give_up();
             self.is_lost = false;
-        } else {
-            self.compare(now);
         }
         out += &self.show();
         out.into_bytes()
@@ -317,6 +329,7 @@ impl Typing {
         self.drawn.clear();
         self.give_up();
         self.screen.set_size(rows, cols);
+        self.line = self.read_line();
     }
 
     /// Puts the real screen back.
@@ -460,6 +473,54 @@ mod tests {
         }
         desk.gets("\r\nme$ ");
         assert!(desk.is_true());
+    }
+
+    #[test]
+    fn a_password_never_shows_after_an_echo_either() {
+        // What is typed after Enter, what arrives then, and what was echoed of it.
+        for (typed, output) in [
+            // The far system echoes what comes before the program stops that.
+            ("x", &["x", "[sudo] pass: "][..]),
+            ("x", &["x[sudo] pass: "]),
+            // The question starts with the same letter, or covers the line and ends in the same place.
+            ("P", &["Password: "]),
+            ("x", &["x", "\r: "]),
+            ("x", &["x", "\x1b[1;1HKey for the server\x1b[1;1H"]),
+            // Stars for letters.
+            ("", &["Password: "]),
+            ("*", &["*"]),
+        ] {
+            let mut desk = at_a_prompt();
+            desk.types("\r");
+            desk.gets("\r\n");
+            desk.types(typed);
+            let mut line = String::new();
+            for output in output {
+                line = desk.gets(output);
+            }
+            for key in ["e", "c", "r", "e", "t"] {
+                assert_eq!(desk.types(key), line, "{typed} {output:?}");
+            }
+        }
+        // A menu that takes one key without Enter.
+        let mut desk = at_a_prompt();
+        desk.types("s");
+        desk.gets("s");
+        desk.gets("\r\nPassword: ");
+        assert_eq!(desk.types("secret"), "Password: ");
+    }
+
+    #[test]
+    fn a_letter_taken_back_at_once_settles() {
+        let mut desk = at_a_prompt();
+        desk.types("x");
+        assert_eq!(desk.types("\x7f"), "me$ l");
+        assert_eq!(desk.gets("x\x08 \x08"), "me$ l");
+        let at = desk.typing.wake_at().unwrap();
+        let out = desk.typing.tick(at);
+        desk.terminal.process(&out);
+        assert!(desk.is_true() && desk.typing.wake_at().is_none());
+        assert_eq!(desk.types("s"), "me$ ls");
     }
 
     #[test]

@@ -4,15 +4,13 @@ use super::origin::Origin;
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::value::RawValue;
-use skymux_proto::packages::{PackageVersions, PackagesReply};
+use skymux_proto::packages::{PackageVersions, PackagesReply, MAX_RELEASES};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 pub(super) const HOST: &str = "registry.npmjs.org";
 /// The description of one release, unpacked. The longest known ones take a few hundred KB.
 const MAX_RELEASE_BYTES: usize = 4 * 1024 * 1024;
-/// Most releases in one install.
-const MAX_RELEASES: usize = 20_000;
 /// Around the name in the address of a package's tags.
 const TAGS: &str = "/-/package/";
 const TAGS_END: &str = "/dist-tags";
