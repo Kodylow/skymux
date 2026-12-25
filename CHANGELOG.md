@@ -152,12 +152,6 @@ downloads are not faster there.
 - Express opens sites whose program is one very large file, such as Bluesky.
 - On iPhone, save Express pages for the flight, open them without internet, switch back to an earlier
   server, and see a line about the last trip.
-- Sealed Express has an image for AWS Nitro Enclaves that anyone can rebuild to the same hashes, a
-  bridge that connects it to the internet, and a trial on real hardware that removes itself. See
-  [deploy/enclave](deploy/enclave/README.md).
-- Phones and computers use sealed Express by themselves when the relay has it and this version of
-  SkyMux knows its image. No image is listed yet, so nothing changes until one has run on real
-  hardware.
 - **Your own relay can carry calls from Android phones and repair their sound.** Voice packets travel
   twice while packets are getting lost. On a simulated satellite link that loses 6% of packets, a
   voice call lost 5% of its sound before, and now none. It needs an open UDP port: add `--calls` to
@@ -165,8 +159,6 @@ downloads are not faster there.
   network lets the call through by itself too, so an airline's block stays in force. A call
   through a meeting server goes on after a gap of up to about 15 seconds.
   See [Calls and video on bad Wi-Fi](docs/calls.md).
-- One person can no longer use up all of a sealed service: a relay gives each pass and
-  each paired device at most six connections.
 - Ask a question at `http://127.0.0.1:8080/ask`, and an AI model searches the web on the ground (test
   version). Only the answer crosses the satellite, and it waits for you if the connection drops. Off
   until whoever runs the relay gives it a key for Anthropic's API, and pays for the questions. See
@@ -241,7 +233,7 @@ downloads are not faster there.
   guesses you will see them, and what your browser asks for moves to the front. Before, small
   previews of all pictures came first, even of those in closed menus. On 23 real sites over simulated
   links, the first screen was complete about 8% sooner on satellite links and 31% sooner on a fast
-  one, with a little less data. Saved pages and sealed Express work as before.
+  one, with a little less data. Saved pages work as before.
 - **Pages load much faster during an upload.** An upload also delays the reports about what has
   arrived, and SkyMux took that for a full link and slowed the page down. On two simulated satellite
   links, a heavy page during an upload now finishes in less than half of the time it took before.
@@ -364,8 +356,6 @@ load. Relays can also send small copies of pages, and pages can be saved before 
   loads only what changed. This works on computers and Android.
 - Pages that are blank without scripts open too, when the relay has a browser to run them
   (`--express-browser`).
-- A test version of sealed Express loads pages in a part of a server that its owner cannot look into.
-  It has not run on real hardware yet. See [docs/sealed-express.md](docs/sealed-express.md).
 - "Open in Express" is in Android's share menu, Safari's share sheet on iPhone, the Mac's menu and
   Services, and the dashboard.
 

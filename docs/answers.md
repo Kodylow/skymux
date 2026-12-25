@@ -18,7 +18,7 @@ Open `http://127.0.0.1:8080/ask` on the device that runs SkyMux, and type a ques
 - It only searches. It can't sign in, buy, book or send anything.
 - It can't open a page that you name. Use Express for that.
 - It doesn't remember earlier questions. Put everything into one.
-- It doesn't work with [sealed Express](sealed-express.md), without a relay, or while the local proxy has a password.
+- It doesn't work without a relay, or while the local proxy has a password.
 
 ## Who can read your question
 

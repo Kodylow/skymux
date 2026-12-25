@@ -1,6 +1,6 @@
 use crate::config::RelayConfig;
 use crate::dns::DnsCache;
-use crate::origin::{EdgeUpstream, OriginRequest, Way, READ_TIMEOUT};
+use crate::origin::{EdgeUpstream, OriginRequest, READ_TIMEOUT};
 use crate::owner::Owner;
 use crate::places::Place;
 use anyhow::{anyhow, Result};
@@ -239,15 +239,6 @@ impl OriginFetcher {
         max_bytes: usize,
     ) -> Result<Bytes, (u16, String)> {
         let max_bytes = max_bytes.min(self.config.effective_max_edge_response_bytes());
-        #[cfg(target_os = "linux")]
-        if self.config.in_enclave {
-            let way = Way::Bridge(&origin_req.host, origin_req.port);
-            let answer = self.upstream.fetch(&origin_req, way, max_bytes);
-            return answer
-                .await
-                .map(Bytes::from)
-                .map_err(|e| (502, e.to_string()));
-        }
         let (host, port) = (&origin_req.host, origin_req.port);
         let resolve = self.dns_cache.resolve_for(self.owner.as_ref(), host, port);
         let addrs = tokio::time::timeout(Duration::from_secs(6), resolve)
@@ -259,7 +250,7 @@ impl OriginFetcher {
         check_allowed_addrs(&addrs, &self.config.egress_policy)
             .map_err(|_| (403, "blocked by relay SSRF egress policy".to_string()))?;
         self.upstream
-            .fetch(&origin_req, Way::Direct(&addrs), max_bytes)
+            .fetch(&origin_req, &addrs, max_bytes)
             .await
             .map(Bytes::from)
             .map_err(|e| (502, e.to_string()))

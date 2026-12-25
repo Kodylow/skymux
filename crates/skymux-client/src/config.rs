@@ -3,7 +3,7 @@ use crate::learning::LearningConfig;
 use crate::packages::Registries;
 use crate::saved::SavedPages;
 use rustls::ServerConfig;
-use skymux_net::{EgressPolicy, EnclaveTrust};
+use skymux_net::EgressPolicy;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,24 +19,6 @@ pub const DEFAULT_CONTROL_MAX_CONCURRENT_CONNS: usize = 64;
 pub const DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS: usize = 60;
 pub const DEFAULT_CONTROL_RATE_LIMIT_WINDOW: Duration = Duration::from_secs(10);
 pub const DEFAULT_CONTROL_HEADER_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Who loads Express pages, and so can read them.
-#[derive(Debug, Clone)]
-pub enum ExpressLoader {
-    /// Only a sealed service behind the relay that proves to be one of these.
-    Sealed(EnclaveTrust),
-    /// The same if the relay says that it has a sealed service, and otherwise the relay itself.
-    SealedIfOffered(EnclaveTrust),
-    /// The relay itself.
-    Relay,
-}
-
-impl Default for ExpressLoader {
-    /// Believes the sealed services that SkyMux publishes, once there are any.
-    fn default() -> Self {
-        EnclaveTrust::released().map_or(Self::Relay, Self::SealedIfOffered)
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct ClientListenConfig {
@@ -54,8 +36,6 @@ pub struct ClientListenConfig {
     pub saved_pages: Option<SavedPages>,
     /// How SkyMux gets better by comparing settings, which takes a relay.
     pub learning: LearningConfig,
-    /// Who may load Express pages.
-    pub express_loader: ExpressLoader,
     /// What answers npm and pip for `skymux run`, if this program offers that.
     pub packages: Option<Registries>,
     /// How many files this program may open, if it runs nothing but SkyMux. Sets how many app
@@ -115,7 +95,6 @@ impl Default for ClientListenConfig {
             direct_sites: Vec::new(),
             saved_pages: None,
             learning: LearningConfig::default(),
-            express_loader: ExpressLoader::default(),
             packages: None,
             open_files: None,
             proxy_auth: None,

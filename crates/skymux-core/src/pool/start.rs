@@ -14,7 +14,7 @@ use tokio::sync::{watch, Mutex, Notify, RwLock};
 use tokio::time::Instant;
 
 use crate::activity::{Activity, Demand};
-use crate::config::{is_ws_url, validate_ws_transport_security, PoolConfig};
+use crate::config::{validate_ws_transport_security, PoolConfig};
 use crate::pages::PageCount;
 use crate::stream::StreamTable;
 
@@ -76,8 +76,6 @@ impl CarrierPool {
             None => Relay::new(&config.relay_addr),
         };
         home.ports.learn(config.relay_ports.iter().copied());
-        // A relay with certificates has no way to offer it.
-        let offered = (!is_ws_url(&config.relay_addr)).then_some(false);
         let pool = Arc::new(Self {
             relay: std::sync::Mutex::new(home.clone()),
             home,
@@ -104,7 +102,6 @@ impl CarrierPool {
             session: std::sync::Mutex::new(session),
             next_lane: AtomicU32::new(1),
             session_known: AtomicBool::new(false),
-            offers_sealed_express: watch::Sender::new(offered),
             calls: std::sync::Mutex::default(),
             calls_moved: AtomicBool::new(false),
             cut_off_since: Mutex::default(),

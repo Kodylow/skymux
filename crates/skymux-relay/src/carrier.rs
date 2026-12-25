@@ -15,7 +15,7 @@ use bytes::Bytes;
 use futures_util::future::{select_all, try_join_all};
 use rustls::ServerConfig;
 use skymux_net::{tune_tcp_stream, CrowdStream, CrowdWatch, HostCongestionControl};
-use skymux_proto::express::{MAX_REQUEST_BYTES, SEALED_HOST};
+use skymux_proto::express::MAX_REQUEST_BYTES;
 use skymux_proto::learning::Note;
 use skymux_proto::{read_frame, write_frame, write_frames, Frame, FrameType, PROTO_MAGIC};
 use socket2::SockRef;
@@ -402,16 +402,6 @@ where
                     match (opened, open) {
                         // Frames that follow at once wait in the stream while it connects.
                         (Opened::New(stream), Some(open)) => {
-                            let slot = if open.host == SEALED_HOST {
-                                let Some(slot) = sessions.sealed.enter(&owner) else {
-                                    session.end(sid);
-                                    outbox.send(Frame::rst(sid));
-                                    continue;
-                                };
-                                Some(slot)
-                            } else {
-                                None
-                            };
                             let detours = match (&owner, &sessions.sisters) {
                                 (Owner::Sister, _) => Detours::OnlyNearby,
                                 (_, Some(sisters)) if sisters.count() > 0 => {
@@ -431,10 +421,7 @@ where
                                 sessions.kept.enter(session.person()),
                                 detours,
                             );
-                            session.run(sid, async move {
-                                let _slot = slot;
-                                work.await;
-                            });
+                            session.run(sid, work);
                         }
                         (Opened::Refused, _) => outbox.send(Frame::rst(sid)),
                         _ => {}

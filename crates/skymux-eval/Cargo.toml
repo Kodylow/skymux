@@ -21,7 +21,6 @@ test = false
 [dependencies]
 anyhow.workspace = true
 bytes.workspace = true
-ciborium.workspace = true
 clap.workspace = true
 rcgen.workspace = true
 ring.workspace = true

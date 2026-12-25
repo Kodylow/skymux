@@ -271,8 +271,7 @@ is overdue, pictures from sites that do answer go first. So what the browser ask
 what a site sees, but a site can tell that another one on the same page is slow. The site can tell when the reader leaves before all are loaded, because the requests stop. A
 page with more than 4 MB of pictures loads at the pace of the reader's link. The relay learns which
 pictures the browser asks for. Someone who only sees the encrypted link sees
-sizes and times, as with ordinary browsing. Sealed Express sends all pictures in the page and asks
-for none.
+sizes and times, as with ordinary browsing.
 
 A page's form can reach only the proxy's `/find`, which the browser enforces through the page's
 content policy. The relay points a form there only if it is a search with one field to type in, sent
@@ -284,51 +283,6 @@ HTTPS. All of this goes by names and shapes, mostly English ones, so it can miss
 such as a field explained only by the text beside it. For a page without such a form the relay may
 use a search that the page or its site describes for browsers and search engines, but only one that
 leads to the page's own site, because a visitor's comment could hold such a description.
-
-With sealed Express, a test version that no released list of images turns on yet, a service inside an AWS Nitro
-Enclave loads the pages instead, and the relay only passes on TLS that ends there. The enclave is
-trusted; the relay, the server around the enclave and its operator are not. The rules, in
-`proxy/express/sealed.rs` and `skymux-net`'s `attestation.rs`:
-
-- The client accepts any certificate in the handshake and sends nothing but a challenge until the
-  hardware has vouched for that certificate's hash, under Amazon's root, for that challenge, and
-  for an image on the client's list. Debug enclaves report hashes of zero, which no list may hold.
-- Later connections skip the proof only if they show the same certificate, whose key TLS checks
-  each time and which never leaves the enclave. TLS sessions are not resumed. A proof counts for
-  a day.
-- A trust file can replace Amazon's root, for tests. The command line warns about it, because
-  whoever made the file can then fake every proof.
-- Without a trust file, the client believes the images in `skymux-net`'s `sealed_images.json`, which
-  are part of the program, so whoever can sign an update decides. A relay cannot add one. CI builds
-  every listed image again from its commit. While the list is empty, devices ignore sealed services.
-- The relay offers its service in the answer that opens a WebSocket tunnel. A client with a list
-  waits for that answer before the first page, and after one offer uses only the sealed service until
-  it is restarted. A relay can leave the offer out and read pages, as with normal Express. The
-  client's start page, which no relay writes, then says that the server can read them. Pages
-  themselves make no claim, because a relay or a website could write the same words. mTLS relays make no offer.
-- A failed proof never falls back to Express that the relay can read.
-- The service loads only `https`, because the server around it carries its traffic. That server
-  still sees site names, times and sizes, and can block or delay anything. It also looks up names,
-  so it chooses which address answers, but TLS inside the enclave decides whether that is the site.
-- Before the service makes its key, it mixes random numbers from the hardware into the kernel's
-  and makes the kernel use them at once.
-  It takes the time from the hardware too, now and every hour, so the server cannot make an expired
-  site certificate count. Without either, it does not start.
-- `skymux sealed-bridge`, on the server around the enclave, treats the enclave as a stranger, since
-  it loads any page that people ask for: it connects only to port 443 on public addresses, only for
-  the one enclave it was given, and checks every address that a name leads to. Whoever reaches the
-  bridge can load pages, so it listens on `127.0.0.1` unless told otherwise.
-- The bridge gives up a connection 30 seconds after either end closed it, so a website that never
-  closes cannot use up all of them.
-- The image's Linux has no network devices, no loadable modules and no user namespaces. Its build
-  repeats byte for byte, so anyone can match the hashes to this source. The page browser is a
-  ready-made Chromium from Playwright, pinned by its hash.
-- The relay lets any signed-in device reach the service, at the one address its operator set, so
-  `EgressPolicy` does not apply to it. The service cannot tell people apart, so the relay counts for
-  it: six connections for each pass or paired device. The operator's own token has no limit. A page that lost its reader
-  stays for 30 seconds, but makes room for others when all 32 places are taken.
-
-What this protects, and what is untested, is in `docs/sealed-express.md`.
 
 A reader can save Express pages on the device. The relay stores nothing for this: an update
 names the pieces the device holds by 48-bit hashes, which tell the relay how much of the page the
@@ -368,8 +322,7 @@ size. On a phone, another app could ask for a page to be loaded later, as it cou
 to be saved; the choices, the list and the space used are shown only in the SkyMux app.
 
 On a computer, the client also loads the text of up to 12 pages that the open one links to, while
-someone reads. This is on until they turn it off, and never happens with sealed Express, where the
-sizes of those pages would tell more about the open one. The relay can read them. The site sees a
+someone reads. This is on until they turn it off. The relay can read them. The site sees a
 visit to each from the relay, without cookies and without its pictures or scripts. A tap shows the
 text that is here and opens the page as usual, so the relay and the site see that as they would
 without this. Someone who counts bytes on the way sees more of them. The relay packs these pages
@@ -390,8 +343,7 @@ this. Someone who takes over a running relay can still learn from the names whic
 were opened within the hour, by loading those pages and comparing. Each name depends on the random
 id of its request, so a site cannot prepare a piece that takes the place of another site's text.
 Another app on the device could guess from the loading time that a site was visited within the hour,
-and so might a website that opens the local address in a new window. Sealed Express names no
-pieces, because the size of the answer would show a repeat visit to whoever carries it.
+and so might a website that opens the local address in a new window.
 
 #### Reading on the website
 
@@ -468,7 +420,7 @@ questions (`skymux-relay`'s `ask`). Only what someone types on the local `/ask` 
 - **One person** gets two of the eight places for questions being answered at once.
 - **The key** goes only to an `https` address or to this computer, and is not logged.
 - Something that looks like an email address or a card number is not sent. That is a help and not a
-  guarantee: the page says who can read a question. With a sealed Express server nothing is sent.
+  guarantee: the page says who can read a question.
 
 Untested: the real API. Every test uses a stand-in.
 

@@ -3,7 +3,6 @@
 //! there was no connection. Everything here is off until someone turns it on, except for the pages
 //! they asked for one by one.
 
-use crate::config::ExpressLoader;
 use crate::lan_share::is_on_iphone_hotspot;
 use crate::pack_list::{public_site, remove_packed, Browser, PackChange, PackList};
 use crate::proxy::express::{
@@ -413,15 +412,12 @@ pub fn wants_packing(saved: &SavedPages, is_metered: bool) -> bool {
 pub async fn pack_once(
     pool: &Arc<CarrierPool>,
     saved: SavedPages,
-    loader: ExpressLoader,
     user_agent: String,
     accept_language: String,
     is_metered: bool,
 ) -> Result<PackReport> {
-    let mut servers = JoinSet::new();
-    let route = ExpressRoute::start(&mut servers, pool, loader)?;
     let packer = Packer {
-        route,
+        route: ExpressRoute(pool.clone()),
         saved,
         is_metered: watch::channel(Some(is_metered)).1,
     };

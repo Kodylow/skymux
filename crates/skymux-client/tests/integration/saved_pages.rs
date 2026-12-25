@@ -9,7 +9,7 @@ use crate::common::{
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::{
     change_pack_list, is_page_saved, pack_once, pack_status, wants_packing, ClientListenConfig,
-    Engine, ExpressLoader, Mode, PackChange, PackReport, PageKind, SavedPages,
+    Engine, Mode, PackChange, PackReport, PageKind, SavedPages,
 };
 use skymux_core::{CarrierPool, ExtraNetwork, PoolConfig};
 use skymux_net::DeviceNetwork;
@@ -622,8 +622,7 @@ async fn a_phone_packs_sites_it_opens_often_and_never_against_its_choices() {
     };
     let pack = || async {
         let (agent, language) = ("Phone/1".to_string(), "en".to_string());
-        let loader = ExpressLoader::Relay;
-        pack_once(&pool, saved.clone(), loader, agent, language, false)
+        pack_once(&pool, saved.clone(), agent, language, false)
             .await
             .unwrap()
     };
@@ -670,8 +669,7 @@ async fn a_kept_page_loads_by_the_rules_for_mobile_data_and_is_news() {
     };
     let pack = |is_metered| {
         let (agent, language) = ("Phone/1".to_string(), "en".to_string());
-        let loader = ExpressLoader::Relay;
-        pack_once(&pool, saved.clone(), loader, agent, language, is_metered)
+        pack_once(&pool, saved.clone(), agent, language, is_metered)
     };
     // This test's site has no public name, so the app could not keep it.
     assert!(change(format!(r#"{{"keep": "{front}"}}"#)).is_err());

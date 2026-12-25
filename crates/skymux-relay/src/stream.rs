@@ -10,7 +10,6 @@ use crate::savings::{Savings, SAVE_EVERY};
 use crate::session::{RelayStream, Session};
 use bytes::{Bytes, BytesMut};
 use skymux_net::tune_tcp_stream;
-use skymux_proto::express::SEALED_HOST;
 use skymux_proto::flow::Received;
 use skymux_proto::{Frame, FrameType, MAX_CHUNK_LEN};
 use std::io;
@@ -92,7 +91,6 @@ pub(crate) async fn run_target_stream(
             let near = tokio::time::timeout(detour::NEARBY, own).await;
             near.ok().flatten().map(Exit::direct)
         }
-        Detours::Through(_) if host == SEALED_HOST => own.await.map(Exit::direct),
         Detours::Through(sisters) => {
             detour::choose(&stream, sisters, &host, port, own, located).await
         }
@@ -112,9 +110,6 @@ pub(crate) async fn run_target_stream(
             return;
         }
     };
-    if host == SEALED_HOST {
-        stream.send.mark_as_page();
-    }
     stream.control(Frame::new(FrameType::OpenOk, stream.id, Bytes::new()));
     let (t_rd, mut t_wr) = target.split();
     let mut ahead = ReadAhead::new(t_rd.as_ref());
@@ -213,11 +208,6 @@ async fn connect_target(
     dns_cache: &DnsCache,
     owner: &Owner,
 ) -> Option<TcpStream> {
-    // The operator chose this address, so the policy for what devices may reach does not apply.
-    if host == SEALED_HOST {
-        let service = tokio::net::lookup_host(config.sealed_express.as_deref()?).await;
-        return dial(&service.ok()?.collect::<Vec<_>>()).await;
-    }
     let addrs = tokio::time::timeout(
         Duration::from_secs(6),
         dns_cache.resolve_for(Some(owner), host, port),

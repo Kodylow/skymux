@@ -6,7 +6,7 @@
 use crate::app::App;
 use crate::calls::{CallServer, OpenPath};
 use crate::config::RelayConfig;
-use crate::owner::{Owner, SealedStreams};
+use crate::owner::Owner;
 use crate::room::{Room, MAX_BYTES};
 use crate::sisters::{KnownExits, Sisters};
 use bytes::Bytes;
@@ -263,7 +263,6 @@ impl Session {
 #[derive(Default)]
 pub(crate) struct Sessions {
     by_id: Mutex<HashMap<[u8; 16], Arc<Session>>>,
-    pub(crate) sealed: SealedStreams,
     pub(crate) calls: Option<Arc<CallServer>>,
     pub(crate) sisters: Option<Arc<Sisters>>,
     pub(crate) app: Option<Arc<dyn App>>,

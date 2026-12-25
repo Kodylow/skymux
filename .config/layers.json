@@ -34,8 +34,7 @@
         "crowd",
         "wifi",
         "radio",
-        "pin",
-        "attestation"
+        "pin"
       ]
     },
     "skymux-core": {
@@ -64,14 +63,12 @@
         "http",
         "app",
         "ws_io",
-        "vsock",
         "places",
         "origin",
         "owner",
         "cores",
         "dns",
         "edge",
-        "bridge",
         "calls",
         "sisters",
         "room",
@@ -80,8 +77,6 @@
         "ask",
         "packages",
         "visitors",
-        "sealed",
-        "nitro",
         "detour",
         "read_ahead",
         "savings",
@@ -178,7 +173,6 @@
         "recorded",
         "bench",
         "ffi_check",
-        "fake_enclave",
         "preview",
         "security_check",
         "wifi_fixture",

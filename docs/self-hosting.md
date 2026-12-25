@@ -182,7 +182,6 @@ Run `skymux relay --help` for every option.
 | `--answers-key-file` | none | File with a key for Anthropic's API, so that [an AI model answers questions](answers.md). You pay for each one. Also `SKYMUX_ANSWERS_KEY_FILE`, or the key itself in `SKYMUX_ANSWERS_KEY`. Test version |
 | `--answers-model` | `claude-opus-5-6` | [The model that answers](answers.md#what-it-costs). Also `SKYMUX_ANSWERS_MODEL` |
 | `--answers-per-day` | 30 | Most questions in a day, for everyone together. Also `SKYMUX_ANSWERS_PER_DAY` |
-| `--sealed-express` | none | Address of a [sealed Express service](sealed-express.md), whose pages the relay can't read. Test version |
 | `--allow-private` | off | Lets clients reach the server's private network. Leave it off |
 
 ### Reading without SkyMux

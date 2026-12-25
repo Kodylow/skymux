@@ -72,9 +72,6 @@ pub struct CarrierPool {
     pub(super) next_lane: AtomicU32,
     /// The relay has answered on this session.
     pub(super) session_known: AtomicBool,
-    /// Known once the relay has let this device in. It cannot take an offer back while this pool
-    /// runs, or it could switch to reading pages in the middle of a flight.
-    pub(super) offers_sealed_express: watch::Sender<Option<bool>>,
     /// Where calls go, if the relay carries them.
     pub(super) calls: std::sync::Mutex<Calls>,
     /// The device changed network since, so that path has to be tried again.
@@ -255,9 +252,7 @@ impl CarrierPool {
 
     /// The relay opened a WebSocket, so it has checked the token and the other slots can dial. An
     /// mTLS relay may still refuse the certificate: they wait for its first answer to a ping.
-    pub(super) fn relay_let_us_in(&self, offers_sealed_express: bool) {
-        self.offers_sealed_express
-            .send_modify(|known| *known = Some(*known == Some(true) || offers_sealed_express));
+    pub(super) fn relay_let_us_in(&self) {
         self.carriers_changed.notify_waiters();
         self.redial_now();
     }

@@ -109,7 +109,7 @@ impl Engine {
         let probe_policy = Arc::new(cfg.probe_egress_policy);
         let mut servers = JoinSet::new();
         let express_route = match &mode {
-            Mode::Relay(pool) => Some(ExpressRoute::start(&mut servers, pool, cfg.express_loader)?),
+            Mode::Relay(pool) => Some(ExpressRoute(pool.clone())),
             Mode::Direct(_) => None,
         };
         let dial = match &mode {

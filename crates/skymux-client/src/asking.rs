@@ -21,7 +21,6 @@ const LOOK_AGAIN: Duration = Duration::from_secs(60 * 60);
 
 const TURNED_OFF: &str = "Answers are off on this SkyMux server. Whoever runs it can turn them on.";
 const TOO_OLD: &str = "This SkyMux server is too old to answer questions.";
-const SEALED: &str = "This SkyMux server is sealed, and can't answer questions yet.";
 const DAMAGED: &str = "The answer arrived damaged. Ask again.";
 
 /// One try to get the reply to a question. `None` if the connection broke first, or if the question
@@ -37,9 +36,7 @@ async fn fetch(route: &ExpressRoute, questions: &Questions, id: QuestionId) -> O
         forget: false,
     };
     let request = serde_json::to_vec(&request).ok()?;
-    let Some(mut stream) = route.tell_relay(request).await.ok()? else {
-        return Some(State::Failed(SEALED.to_string()));
-    };
+    let mut stream = route.tell_relay(request).await.ok()?;
     let mut kind = None;
     let mut reply = Vec::new();
     loop {
@@ -81,7 +78,7 @@ async fn forget(route: &ExpressRoute, id: QuestionId) {
         return;
     };
     route.connected().await;
-    if let Ok(Some(mut stream)) = route.tell_relay(request).await {
+    if let Ok(mut stream) = route.tell_relay(request).await {
         // Nothing follows but the end.
         stream.recv().await;
     }

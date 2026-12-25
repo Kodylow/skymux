@@ -41,17 +41,10 @@ pub(super) struct FormPage<'a> {
     /// HTML that goes under the address box.
     pub(super) list: String,
     pub(super) can_save: bool,
-    /// The operator of the server cannot read pages.
-    pub(super) is_sealed: bool,
 }
 
 impl FormPage<'_> {
     pub(super) fn render(&self) -> String {
-        let reader = if self.is_sealed {
-            "A sealed SkyMux server loads the page and sends a small copy of it, so whoever runs the server can't read that page. SkyMux checks that first, and loads nothing if the check fails."
-        } else {
-            "The SkyMux server loads the page and sends a small copy of it, so the server can read that page."
-        };
         let save = if self.can_save {
             "<button class=\"second\" formaction=\"/save\" formmethod=\"post\">Save for the flight</button>\
              <p class=\"hint\">Saving can take up to a minute.</p>"
@@ -65,8 +58,7 @@ impl FormPage<'_> {
             .replace("{title}", self.title)
             .replace("{message}", &escape(self.message))
             .replace("{action}", &self.action)
-            .replace("{save}", save)
-            .replace("{reader}", reader);
+            .replace("{save}", save);
         let (start, end) = html.split_once("{list}").unwrap_or((&html, ""));
         let start = start.replace("{url}", &escape(self.typed));
         let body = format!("{start}{}{end}", self.list);
@@ -171,14 +163,13 @@ pub(super) fn describe_received(received: ReceivedPages) -> String {
 }
 
 /// Before saving from a link, which another site could have made.
-pub(super) fn ask_to_save(typed: &str, is_sealed: bool) -> String {
+pub(super) fn ask_to_save(typed: &str) -> String {
     FormPage {
         status: "200 OK",
         title: "Save this page for the flight?",
         message: "It will open at once, even without Wi-Fi. This device keeps the copy.",
         typed,
         can_save: true,
-        is_sealed,
         ..FormPage::default()
     }
     .render()

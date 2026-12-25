@@ -2,12 +2,12 @@ use super::is_non_loopback_listen_addr;
 use crate::args::ConnectArgs;
 use crate::saved;
 use crate::secret::resolve_secret_value;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{anyhow, Result};
 use rustls::RootCertStore;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::CertificateDer;
-use skymux_client::{ClientListenConfig, ExpressLoader, ProxyAuth, Registries};
-use skymux_net::{build_https_server_tls_config, EnclaveTrust};
+use skymux_client::{ClientListenConfig, ProxyAuth, Registries};
+use skymux_net::build_https_server_tls_config;
 use std::path::Path;
 
 /// Builds the listener settings. The flag says whether a proxy login was created for this session.
@@ -59,11 +59,6 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
         None => (None, false),
     };
 
-    let express_loader = match &args.sealed_express {
-        Some(path) => ExpressLoader::Sealed(read_trust(path)?),
-        None => ExpressLoader::default(),
-    };
-
     Ok((
         ClientListenConfig {
             socks_listen,
@@ -73,7 +68,6 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<(ClientLi
             direct_sites: args.without_relay.clone(),
             saved_pages: saved::pages(),
             learning: saved::learning(),
-            express_loader,
             packages: Some(Registries::new(
                 args.packages_ca_cert
                     .as_deref()
@@ -97,21 +91,6 @@ fn read_roots(path: &Path) -> Result<RootCertStore> {
         roots.add(cert?)?;
     }
     Ok(roots)
-}
-
-/// Which sealed services to believe. The hashes are the ones that `nitro-cli build-enclave` prints.
-fn read_trust(path: &Path) -> Result<EnclaveTrust> {
-    let file = std::fs::read(path).with_context(|| format!("can't read {}", path.display()))?;
-    let trust: EnclaveTrust =
-        serde_json::from_slice(&file).with_context(|| format!("can't use {}", path.display()))?;
-    if !trust.is_aws() {
-        eprintln!(
-            "Warning: {} replaces Amazon's root certificate. Whoever made that file can read your \
-             Express pages. Use it only for testing.",
-            path.display()
-        );
-    }
-    Ok(trust)
 }
 
 #[cfg(test)]

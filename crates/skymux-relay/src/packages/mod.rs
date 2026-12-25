@@ -8,7 +8,6 @@ mod search;
 
 use crate::cores::CpuShare;
 use crate::edge::{build_edge_http_request, check_allowed_addrs, OriginFetcher};
-use crate::origin::Way;
 use crate::owner::Owner;
 use crate::session::RelayStream;
 use anyhow::{ensure, Context, Result};
@@ -146,9 +145,11 @@ async fn load_list(loader: &Loader, name: &str) -> Result<Arc<PackageList>> {
     let lookup = origin.dns_cache.resolve(&request.host, request.port);
     let addrs = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await??;
     check_allowed_addrs(&addrs, &origin.config.egress_policy)?;
-    let way = Way::Direct(&addrs);
     let place = LOADING.acquire().await?;
-    let raw = origin.upstream.fetch(&request, way, MAX_LIST_BYTES).await?;
+    let raw = origin
+        .upstream
+        .fetch(&request, &addrs, MAX_LIST_BYTES)
+        .await?;
     let head = Head::parse(&raw).context("not HTTP")?;
     ensure!(head.status() == Some(200), "status {:?}", head.status());
     let is_packed = head.header("content-encoding").is_some();
@@ -245,8 +246,8 @@ async fn reply(
     owner: &Owner,
     share: CpuShare,
 ) -> PackagesReply {
-    // An enclave has no way to the registry, and a sister relay passes on connections only.
-    let person = owner.person().filter(|_| !origin.config.in_enclave);
+    // A sister relay passes on connections only.
+    let person = owner.person();
     let Some(person) = person.filter(|_| origin.config.express_pages) else {
         return PackagesReply::TurnedOff;
     };

@@ -46,10 +46,8 @@ mimalloc.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ciborium.workspace = true
 command-fds = "0.3"
 landlock = "0.4"
 libc = "0.2"
 rustix = { version = "1", features = ["fs", "process", "thread", "time"] }
 seccompiler = "0.5"
-tokio-vsock = "0.7"

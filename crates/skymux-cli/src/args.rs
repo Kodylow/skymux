@@ -48,8 +48,6 @@ const FULL_HELP: &str = concat!(
     "
 Advanced
   keygen          Create certificates, for a relay that uses them instead of a token
-  sealed-express  Load Express pages where even the server's owner can't read them (test version)
-  sealed-bridge   Connect that locked part of a server to the internet (test version)
 
 Options
   -h, --help      Show help. Add it after any command
@@ -255,10 +253,6 @@ pub(crate) struct ConnectArgs {
     /// Address for the edge proxy, which lets the relay read plain requests (off by default)
     #[arg(long, hide_short_help = true)]
     pub(crate) accel_listen: Option<String>,
-    /// Load Express pages only through a sealed service that proves to run a program listed in this
-    /// file (test version)
-    #[arg(long, value_name = "TRUST.json", hide_short_help = true)]
-    pub(crate) sealed_express: Option<PathBuf>,
     /// Extra certificate authority for package registries (testing only)
     #[arg(long, hide = true)]
     pub(crate) packages_ca_cert: Option<PathBuf>,
@@ -452,15 +446,6 @@ pub(crate) struct RelayArgs {
     /// Send questions here instead of to Anthropic (testing only)
     #[arg(long, hide = true)]
     pub(crate) answers_url: Option<String>,
-    /// Address of a sealed Express service, which loads pages that this relay can't read (test
-    /// version)
-    #[arg(
-        long,
-        help_heading = "Access",
-        value_name = "HOST:PORT",
-        hide_short_help = true
-    )]
-    pub(crate) sealed_express: Option<String>,
     /// Extra certificate authority for edge requests (needs --allow-edge-tls)
     #[arg(long, help_heading = "Access", hide_short_help = true)]
     pub(crate) edge_ca_cert: Option<PathBuf>,
@@ -480,31 +465,6 @@ pub(crate) struct RelayArgs {
     pub(crate) dns_cache_ttl: u64,
     #[command(flatten)]
     pub(crate) limits: RelayLimitsArgs,
-}
-
-/// Options of `skymux sealed-express`.
-#[derive(clap::Args)]
-pub(crate) struct SealedExpressArgs {
-    /// The `chrome-headless-shell` that runs the scripts of pages which are blank without them
-    #[arg(long, value_name = "PROGRAM")]
-    pub(crate) express_browser: Option<PathBuf>,
-    /// Extra certificate authority for websites (testing only)
-    #[arg(long)]
-    pub(crate) edge_ca_cert: Option<PathBuf>,
-}
-
-/// Options of `skymux sealed-bridge`.
-#[derive(clap::Args)]
-pub(crate) struct SealedBridgeArgs {
-    /// The enclave's number (CID), as `nitro-cli describe-enclaves` shows it
-    #[arg(long, value_name = "NUMBER")]
-    pub(crate) enclave: u32,
-    /// Address for the relay to connect to. Whoever reaches it can load pages
-    #[arg(long, default_value = "127.0.0.1:8445")]
-    pub(crate) listen: String,
-    /// Let pages load from this server's own network (testing only)
-    #[arg(long)]
-    pub(crate) allow_private: bool,
 }
 
 /// Options of `skymux pair`.
@@ -646,18 +606,6 @@ pub(crate) enum Cmd {
     /// With certificates, serves TLS itself. Either way it can't read your traffic unless you
     /// add --allow-edge-tls.
     Relay(RelayArgs),
-
-    /// Load Express pages inside an AWS Nitro Enclave, where not even its owner can read them
-    ///
-    /// Test version: it has not run on real hardware yet. deploy/enclave builds an image that
-    /// starts this, and `skymux sealed-bridge` connects it.
-    SealedExpress(SealedExpressArgs),
-
-    /// Connect an enclave that runs `skymux sealed-express` to its relay and to the internet
-    ///
-    /// Runs on the server around the enclave, and cannot read what it carries. Point a relay at it
-    /// with `skymux relay --sealed-express HOST:PORT`.
-    SealedBridge(SealedBridgeArgs),
 
     /// Get a 6-digit code to connect a device
     Pair(PairArgs),

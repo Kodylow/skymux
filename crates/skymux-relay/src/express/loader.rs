@@ -182,9 +182,6 @@ impl Loader {
     ) -> Result<Response, String> {
         url.set_fragment(None);
         prefer_allowed_port(url, &self.origin.config.egress_policy);
-        if self.origin.config.https_only && url.scheme() != "https" {
-            return Err("The site is not encrypted, so SkyMux does not load it here.".to_string());
-        }
         let req = EdgeRequest {
             method: method.to_string(),
             url: url.to_string(),

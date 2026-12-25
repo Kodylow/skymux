@@ -91,7 +91,7 @@ IPv6 is off while SkyMux is on, and apps use IPv4. `ping` gets no answer.
 
 A normal page needs many round trips and hundreds of files, and each one crosses the satellite. For an Express page the relay loads everything on the ground and sends one small document with the text and layout. When part of the layout (a stylesheet) takes more than 1.5 seconds, or up to 3 on a slow site, the text goes first and the page may change its look when the rest arrives. The pictures follow at once, resized for a phone, in the order that the relay guesses you will see them. When your browser asks for a picture that is not here yet, that one moves to the front. Browsers don't ask for what is hidden, such as a closed menu, so those pictures go last. All of them stay in SkyMux's memory for up to an hour, never on disk.
 
-[Saved pages](#save-pages-for-the-flight) and [sealed Express](sealed-express.md) carry every picture inside the page instead: a saved page must work offline, and what a browser asks for would tell whoever counts bytes more about the page.
+[Saved pages](#save-pages-for-the-flight) carry every picture inside the page instead, because they must work offline.
 
 Open `http://127.0.0.1:8080/` on the device that runs SkyMux and type an address. Links inside an Express page open in Express too, and every page has a link to the full one. The relay must offer it: the SkyMux server does, and so does a relay set up with [the install script](../deploy/README.md) on a server with 1 GB of memory. One that you start yourself needs `--express-pages`.
 
@@ -114,9 +114,7 @@ This is a test version, and off unless [the relay has an encoder](self-hosting.m
 - You can't jump ahead of what has loaded.
 - Chrome, Edge, Firefox and the Android app's browser can play it. Safari needs a recent device.
 
-A [test version](sealed-express.md) loads these pages inside a sealed part of a server, where not even its owner can read them.
-
-The next page of a site usually repeats much of the last one. SkyMux remembers pieces of recent Express pages for up to an hour, in memory only, and tells the relay which of them it has, as short fingerprints. The relay skips those and keeps nothing itself. This is off for [sealed Express](sealed-express.md), where a smaller page would show that someone had been on the site before.
+The next page of a site usually repeats much of the last one. SkyMux remembers pieces of recent Express pages for up to an hour, in memory only, and tells the relay which of them it has, as short fingerprints. The relay skips those and keeps nothing itself.
 
 ### Load the next pages while you read
 
@@ -127,8 +125,6 @@ Over a satellite, a tap waits at least half a second for the page to come down. 
 - **What it brings:** on recordings of real plane Wi-Fi, 44 of 53 stories picked from the front pages of 15 news and public sites showed their text at once after ten seconds of reading. The others took about as long as before, typically 1.2 seconds.
 - **What it costs:** about 0.1 MB more for a front page and one story in that test, 0.78 MB on average instead of 0.68. The server sends the pages packed together, because pages of one site repeat most of each other. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
 - **What is kept:** up to 16 MB, in memory only. After five minutes a tap loads the page again. Pages load signed out, like every Express page.
-
-This is off for [sealed Express](sealed-express.md), where the sizes of those pages would say something about the one you read.
 
 ### Save pages for the flight
 

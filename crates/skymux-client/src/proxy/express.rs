@@ -19,7 +19,6 @@ mod pictures;
 mod receive;
 mod recent;
 mod save;
-mod sealed;
 mod send;
 mod watch;
 
@@ -169,10 +168,6 @@ async fn read_form(
 }
 
 impl LocalPages {
-    fn is_sealed(&self) -> bool {
-        self.route.as_ref().is_some_and(ExpressRoute::is_sealed)
-    }
-
     pub(super) async fn serve(
         &self,
         mut local: TcpStream,
@@ -205,7 +200,6 @@ impl LocalPages {
             let pages = self.questions.as_ref().map(|questions| QuestionPages {
                 questions,
                 has_relay: self.route.is_some(),
-                is_sealed: self.is_sealed(),
             });
             match pages {
                 None => None,
@@ -229,9 +223,7 @@ impl LocalPages {
                     self.videos.open(has_relay, &typed, host, browser)?
                 }
                 "/find" => find::go_to_answer(query),
-                "/save" if !typed.is_empty() && self.saved.is_some() => {
-                    Some(ask_to_save(&typed, self.is_sealed()))
-                }
+                "/save" if !typed.is_empty() && self.saved.is_some() => Some(ask_to_save(&typed)),
                 "/" | "/page" => Some(self.home("SkyMux Express", HOME_MESSAGE).await),
                 _ => None,
             }
@@ -276,7 +268,6 @@ impl LocalPages {
             message,
             list,
             can_save: self.saved.is_some() && self.route.is_some(),
-            is_sealed: self.is_sealed(),
             ..FormPage::default()
         }
         .render()
@@ -288,7 +279,7 @@ impl LocalPages {
         let (pages, status) = (pages?, status?);
         let can_pack = self.route.is_some() || status.choices.is_on;
         let pack = if can_pack {
-            pack_section(&status, self.is_sealed())
+            pack_section(&status)
         } else {
             String::new()
         };
@@ -386,7 +377,6 @@ impl LocalPages {
             message: &message,
             typed: url.as_str(),
             action,
-            is_sealed: self.is_sealed(),
             ..FormPage::default()
         }
         .render())
@@ -457,7 +447,6 @@ impl LocalPages {
                             message: "It opens here at once, even without Wi-Fi.",
                             action,
                             can_save: true,
-                            is_sealed: self.is_sealed(),
                             ..FormPage::default()
                         }
                         .render()
@@ -468,7 +457,6 @@ impl LocalPages {
                         message: &e.to_string(),
                         typed: url,
                         can_save: true,
-                        is_sealed: self.is_sealed(),
                         ..FormPage::default()
                     }
                     .render(),
@@ -556,7 +544,6 @@ impl LocalPages {
                     message: "Check the address, or search the web for it instead.",
                     typed,
                     action: search_button(typed),
-                    is_sealed: self.is_sealed(),
                     ..FormPage::default()
                 };
                 return Ok(Some(page.render()));
@@ -594,7 +581,6 @@ impl LocalPages {
             message,
             typed,
             action: full_page_button(&url),
-            is_sealed: self.is_sealed(),
             ..FormPage::default()
         };
         let later = match &self.saved {
@@ -610,10 +596,8 @@ impl LocalPages {
         let address = relay_address(&url);
         let head = page_head(header(headers, "host"));
         let early = self.next.get(&address, &browser);
-        // A sealed server's own operator sees sizes, which would show who has been on a site before.
-        let recent = (!route.is_sealed()).then_some(&self.recent);
         let site = url.host_str().unwrap_or("");
-        let had = recent.map_or(Vec::new(), |recent| recent.of(site));
+        let had = self.recent.of(site);
         let had = with_early(early.as_ref(), had);
         let known = KnownPieces::of(&had);
         let output = Output::Browser {
@@ -630,9 +614,7 @@ impl LocalPages {
         if matches!(received, Ok(None)) {
             page.tell_text();
         }
-        if let Some(recent) = recent {
-            recent.add(site, page.into_seen());
-        }
+        self.recent.add(site, page.into_seen());
         Ok(received?.as_ref().map(|reply| match reply {
             ExpressReply::OpenOriginal { url: to } => {
                 // Only ever a web address, whatever the relay says.

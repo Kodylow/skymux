@@ -61,17 +61,8 @@ pub struct RelayConfig {
     /// The `ffmpeg` that makes small copies of videos for Express while they are watched. Without
     /// one, Express pages have no videos.
     pub express_video_encoder: Option<PathBuf>,
-    /// Where the sealed Express service listens, as `host:port`. The relay passes connections on to
-    /// it and cannot read them.
-    pub sealed_express: Option<String>,
     /// Answer questions with an AI model. `None` keeps that off.
     pub answers: Option<AnswersConfig>,
-    /// Load nothing over plain HTTP for Express. A sealed service needs this, because the computer
-    /// it runs on carries its traffic.
-    pub https_only: bool,
-    /// This program runs inside an enclave, so it listens for and connects to everything through
-    /// the bridge on the server around it, and `listen_addr` does not count.
-    pub in_enclave: bool,
     /// The key that relays in several places know each other by. Never given to a device. Without
     /// it, this relay works alone.
     pub sister_key: Option<SisterKey>,
@@ -127,10 +118,7 @@ impl Default for RelayConfig {
             visitor_pages_per_day: 0,
             express_browser: None,
             express_video_encoder: None,
-            sealed_express: None,
             answers: None,
-            https_only: false,
-            in_enclave: false,
             sister_key: None,
             sisters: Vec::new(),
             calls_listen: None,

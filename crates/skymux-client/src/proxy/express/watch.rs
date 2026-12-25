@@ -140,9 +140,7 @@ impl Videos {
             wanted_picture: None,
             plays_video: true,
         };
-        let Some(mut stream) = route.play(&request).await? else {
-            return Ok(false);
-        };
+        let mut stream = route.load(&request).await?;
         let mut started = false;
         // The relay sends only what has been read here, so a paused video waits there too.
         loop {

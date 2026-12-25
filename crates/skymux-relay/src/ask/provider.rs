@@ -10,7 +10,6 @@
 
 use crate::config::AnswersConfig;
 use crate::edge::{build_edge_http_request, OriginFetcher};
-use crate::origin::Way;
 use serde_json::{json, Value};
 use skymux_net::Head;
 use skymux_proto::ask::{Answer, AnswerPart, Source};
@@ -188,9 +187,7 @@ async fn send(
             .await
             .map_err(|e| unusable(&e))?
             .map_err(|e| unusable(&e))?;
-        let raw = origin
-            .upstream
-            .fetch(&request, Way::Direct(&addrs), MAX_REPLY_BYTES);
+        let raw = origin.upstream.fetch(&request, &addrs, MAX_REPLY_BYTES);
         let raw = raw.await.map_err(|e| unusable(&e))?;
         let head = Head::parse(&raw).ok_or_else(|| unusable(&"not HTTP"))?;
         let status = head.status().unwrap_or(0);

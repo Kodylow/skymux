@@ -22,7 +22,7 @@ use skymux_net::{constant_time_eq, tune_tcp_stream, CrowdStream, Head, HostConge
 use skymux_proto::api::{
     parse_tunnel_authorization, ClaimCode, ClaimRefused, Health, PairedDevice, CLAIM_CODE_PATH,
     EARLY_HEADER, FROM_SISTER_HEADER, HEALTH_PATH, ISSUE_CODE_PATH, PORTS_HEADER, RELAY_SERVICE,
-    SEALED_HEADER, SISTERS_HEADER, TUNNEL_PATH,
+    SISTERS_HEADER, TUNNEL_PATH,
 };
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Once};
@@ -299,10 +299,6 @@ impl WsRelay {
         #[allow(clippy::result_large_err)]
         let authorize = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
             if is_guest || from_sister || is_ours {
-                if self.config.sealed_express.is_some() {
-                    resp.headers_mut()
-                        .insert(SEALED_HEADER, HeaderValue::from_static("1"));
-                }
                 if has_early {
                     resp.headers_mut()
                         .insert(EARLY_HEADER, HeaderValue::from_static("1"));
@@ -436,8 +432,7 @@ impl WsRelay {
                     ok: true,
                     service: RELAY_SERVICE.into(),
                     zero_knowledge: self.config.zero_knowledge,
-                    express_pages: self.config.express_pages
-                        || self.config.sealed_express.is_some(),
+                    express_pages: self.config.express_pages,
                 },
                 congestion_control: &self.congestion_control,
             },

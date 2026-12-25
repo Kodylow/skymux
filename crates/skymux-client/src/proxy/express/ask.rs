@@ -18,8 +18,6 @@ const WHO_READS: &str =
     "The SkyMux server and the AI company Anthropic can read your question and \
     its answer. Leave out names, passwords and anything else that is private.";
 const NO_SERVER: &str = "Questions need a SkyMux server, and SkyMux is running without one.";
-const SEALED: &str = "Questions don't work with a sealed SkyMux server, because an AI company \
-    would read them.";
 const PRIVATE: &str = "This looks like it holds an email address or a card number. The server and \
     an AI company would read it, so SkyMux did not send it. Take that part out and ask again.";
 const TOO_MANY: &str = "Five questions are waiting for an answer already. Wait for one, or remove \
@@ -185,17 +183,12 @@ fn show_one(question: &Question) -> String {
 pub(super) struct QuestionPages<'a> {
     pub(super) questions: &'a Questions,
     pub(super) has_relay: bool,
-    pub(super) is_sealed: bool,
 }
 
 impl QuestionPages<'_> {
     /// Why no question can be asked now, if so.
     fn no_questions(&self) -> Option<&'static str> {
-        if !self.has_relay {
-            Some(NO_SERVER)
-        } else {
-            self.is_sealed.then_some(SEALED)
-        }
+        (!self.has_relay).then_some(NO_SERVER)
     }
 
     /// The page for a new question, or the one that `query` names.

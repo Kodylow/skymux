@@ -64,30 +64,6 @@ impl CarrierPool {
         Ok(opened)
     }
 
-    /// Whether the relay has a sealed service for Express pages. The relay says so as it accepts a
-    /// connection, so this waits for one.
-    pub async fn offers_sealed_express(&self) -> Result<bool> {
-        self.wait_for_carrier().await?;
-        let mut offered = self.offers_sealed_express.subscribe();
-        let answered = offered.wait_for(Option::is_some);
-        let answer = tokio::time::timeout(OPEN_DEADLINE, answered)
-            .await
-            .map_err(|_| anyhow!("no answer from the relay"))??;
-        Ok(*answer == Some(true))
-    }
-
-    /// The same as far as it is known now.
-    pub fn has_offered_sealed_express(&self) -> bool {
-        *self.offers_sealed_express.borrow() == Some(true)
-    }
-
-    /// Returns once the relay has said that it has a sealed service, which may be never.
-    pub async fn sealed_express_offered(&self) {
-        let mut offered = self.offers_sealed_express.subscribe();
-        // The sender lives as long as `self`.
-        let _ = offered.wait_for(|offered| *offered == Some(true)).await;
-    }
-
     /// Whether anything can be sent now.
     pub async fn has_carrier(&self) -> bool {
         match self.pick_carrier(None).await {

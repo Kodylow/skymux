@@ -134,10 +134,7 @@ impl NextPages {
     pub(super) fn load_after(&self, turn: Turn, reader: Reader, address: String) -> OnText {
         let (on_text, text) = oneshot::channel();
         let mut state = lock(&self.0);
-        // The sizes of what follows a page would tell whoever counts bytes on the way to a sealed
-        // server more about it.
-        let may_load = !reader.route.is_sealed();
-        if may_load && !state.is_off && state.turn == turn.0 {
+        if !state.is_off && state.turn == turn.0 {
             let pages = Arc::downgrade(&self.0);
             state
                 .loading

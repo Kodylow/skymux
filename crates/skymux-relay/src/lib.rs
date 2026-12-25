@@ -3,8 +3,6 @@
 mod app;
 mod ask;
 mod auth;
-#[cfg(target_os = "linux")]
-mod bridge;
 mod calls;
 mod carrier;
 mod config;
@@ -15,8 +13,6 @@ mod dns;
 mod edge;
 mod express;
 mod http;
-#[cfg(target_os = "linux")]
-mod nitro;
 mod origin;
 mod owner;
 mod packages;
@@ -25,14 +21,11 @@ mod places;
 mod read_ahead;
 mod room;
 mod savings;
-mod sealed;
 mod session;
 mod sisters;
 mod stream;
 mod trusted_proxy;
 mod visitors;
-#[cfg(target_os = "linux")]
-mod vsock;
 mod ws_http;
 mod ws_io;
 
@@ -42,8 +35,6 @@ mod carrier_tests;
 mod flow_tests;
 
 pub use app::{Admission, App, Guest, NoApp};
-#[cfg(target_os = "linux")]
-pub use bridge::{run_bridge, BridgeConfig};
 pub use carrier::run_relay;
 pub use config::{
     validate_auth_token, AnswersConfig, RelayConfig, SisterKey, DEFAULT_ANSWERS_MODEL,
@@ -58,8 +49,5 @@ pub use config::{
 };
 pub use express::prepare_express;
 pub use http::{HttpRequest, HttpResponse};
-#[cfg(target_os = "linux")]
-pub use nitro::NitroEnclave;
-pub use sealed::{run_sealed, Attester};
 pub use trusted_proxy::TrustedProxies;
 pub use ws_http::run_ws_relay;
