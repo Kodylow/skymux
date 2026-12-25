@@ -39,11 +39,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Mostly waiting, so it runs beside the next step.
+      - name: Start installing XcodeGen
+        run: (brew install xcodegen; echo $? > "$RUNNER_TEMP/xcodegen.status") >"$RUNNER_TEMP/xcodegen.log" 2>&1 &
       - uses: ./.github/actions/rust
         with:
           cache-key: ios
           targets: aarch64-apple-ios
-      - run: brew install xcodegen
+      - name: Wait for XcodeGen
+        run: |
+          for _ in {1..240}; do [ -f "$RUNNER_TEMP/xcodegen.status" ] && break; sleep 0.5; done
+          [ "$(cat "$RUNNER_TEMP/xcodegen.status")" = 0 ] || { cat "$RUNNER_TEMP/xcodegen.log"; exit 1; }
       # Optimizing the engine takes longer than everything else here. Pull requests skip it.
       - run: ./mobile/ios/build-app.sh check
         env:
