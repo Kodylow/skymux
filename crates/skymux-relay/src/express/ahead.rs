@@ -33,7 +33,7 @@ pub(super) async fn build(req: ExpressRequest, origin: OriginFetcher, sink: &Pag
         async move {
             // The reader may move on, and then the rest need not be loaded.
             sink.drained().await;
-            let text = load_text(&address, loader, ABILITIES, req.picture_key, known);
+            let text = load_text(&address, loader, ABILITIES, req.picture_key, known, None);
             let text = tokio::time::timeout(BUILD_DEADLINE, text).await.ok()?;
             Some((place, text.ok()?.pieces))
         }

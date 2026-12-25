@@ -26,6 +26,7 @@ mod session;
 mod sisters;
 mod stream;
 mod trusted_proxy;
+mod visitors;
 #[cfg(target_os = "linux")]
 mod vsock;
 mod ws_http;

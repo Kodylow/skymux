@@ -39,6 +39,9 @@ downloads are not faster there.
 
 ### Added
 
+- **Read a page without installing anything.** Someone on slow Wi-Fi opens `/read` on a relay's website
+  in any browser, types an address or a search, and gets one small copy of the page. The relay can
+  read those pages. It is off until the relay's owner sets `--visitor-pages-per-day`.
 - **Pages load when the signal returns, on Android.** When a page or search in SkyMux's browser can't
   open, tap "Load it when I'm online". SkyMux loads it by itself, even after you close the app, and one
   notification opens it. You can have it do this for every page. It never repeats an order or another
@@ -253,6 +256,12 @@ downloads are not faster there.
 
 ### Fixed
 
+- Many downloads at once on a fast network no longer freeze for seconds or fail while the Android VPN
+  is on.
+- SkyMux on a computer now handles thousands of connections at once, where it could stop at 122, and
+  says so instead of hanging when it is full.
+- A relay with 1 GB of memory no longer runs out when many people open Express pages on a stalled
+  connection.
 - In rare cases a page or connection never got its first data and hung, when the relay answered faster
   than the device had noted what it asked for. This needed a busy device and a relay close by.
 - **A plain `http://` site can no longer get, or answer, a request meant for another.** This could

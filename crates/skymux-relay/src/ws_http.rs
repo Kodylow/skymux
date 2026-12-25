@@ -6,6 +6,7 @@ use crate::carrier::{accept_carrier, handle_carrier, listen, report_congestion_c
 use crate::config::{validate_auth_token, RelayConfig};
 use crate::device_token::DeviceTokens;
 use crate::dns::{build_edge_tls_config, DnsCache};
+use crate::edge::OriginFetcher;
 use crate::http::{HttpRequest, HttpResponse};
 use crate::origin::EdgeUpstream;
 use crate::owner::Owner;
@@ -13,6 +14,7 @@ use crate::pairing::PairingCodeStore;
 use crate::session::Sessions;
 use crate::sisters::Sisters;
 use crate::trusted_proxy::forwarded_for;
+use crate::visitors::Visitors;
 use crate::ws_io::WsIo;
 use anyhow::{bail, Result};
 use serde::Serialize;
@@ -94,6 +96,8 @@ struct WsRelay {
     sessions: Arc<Sessions>,
     congestion_control: HostCongestionControl,
     ports_header: Option<HeaderValue>,
+    /// Lets people read on the website, if the operator turned that on.
+    visitors: Option<Visitors>,
 }
 
 /// Run a relay for WebSocket tunnels, behind a front end that adds HTTPS, such as Caddy, Replit or
@@ -131,18 +135,27 @@ pub async fn run_ws_relay(
     let sessions = Arc::new(sessions);
     let teaching = sessions.clone();
     tokio::spawn(async move { teaching.teach_all().await });
+    let config = Arc::new(config);
+    let dns_cache = Arc::new(DnsCache::new(
+        dns_ttl,
+        config.effective_dns_cache_max_entries(),
+    ));
+    let visitors = Visitors::new(&OriginFetcher {
+        config: config.clone(),
+        dns_cache: dns_cache.clone(),
+        upstream: edge_tls.clone(),
+        owner: None,
+    })?;
     let relay = Arc::new(WsRelay {
         app,
+        visitors,
         device_tokens: DeviceTokens::from_env(&auth_token),
         auth_token,
         auth_limiter: IpAuthRateLimiter::from_config(&config),
         claim_limiter: IpAuthRateLimiter::from_config(&config),
         pair_store: PairingCodeStore::new(),
         edge_tls,
-        dns_cache: Arc::new(DnsCache::new(
-            dns_ttl,
-            config.effective_dns_cache_max_entries(),
-        )),
+        dns_cache,
         sessions,
         congestion_control: report_congestion_control(true),
         ports_header: match config.public_ports.as_slice() {
@@ -152,7 +165,7 @@ pub async fn run_ws_relay(
                 Some(HeaderValue::from_str(&ports.join(","))?)
             }
         },
-        config: Arc::new(config),
+        config,
     });
 
     loop {
@@ -199,7 +212,17 @@ impl WsRelay {
             self.serve_tunnel(tcp, peer, peer_ip, token, early).await;
             return;
         }
-        let (is_head, answer) = match HttpRequest::read(&mut tcp, peer_ip).await {
+        let request = HttpRequest::read(&mut tcp, peer_ip).await;
+        if let (Some(request), Some(visitors)) = (&request, &self.visitors) {
+            if Visitors::is_for_us(&request.path) {
+                if let Err(e) = visitors.serve(&mut tcp, request).await {
+                    // Without the address, which is the visitor's business.
+                    debug!(error = %e, "a visitor's page broke off");
+                }
+                return;
+            }
+        }
+        let (is_head, answer) = match request {
             Some(request) => (
                 request.method == "HEAD",
                 self.answer(&request, peer.ip()).await,

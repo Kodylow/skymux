@@ -173,7 +173,7 @@ impl Service {
                 SealedRequest::Load(request) => {
                     // The service cannot tell people apart, so each connection counts as one.
                     let owner = Owner::Session(number);
-                    express::answer(&mut tls, request, self.origin.clone(), owner).await?;
+                    express::answer(&mut tls, request, self.origin.clone(), owner, None).await?;
                     // Only a page that ends this way is whole.
                     return Ok(tls.shutdown().await?);
                 }

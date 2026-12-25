@@ -23,6 +23,7 @@ pub struct Service {
     passes: PassGate,
     reports: Reports,
     learning: Option<Arc<Learning>>,
+    has_visitors: bool,
 }
 
 impl Service {
@@ -32,9 +33,12 @@ impl Service {
     /// `secret` is known to the operator only. It signs what the relay learns from devices, unless
     /// `SKYMUX_LEARNING` is `off`.
     ///
+    /// `has_visitors` says whether the relay lets anyone read pages on the website, at `/read`. The front
+    /// page then offers that.
+    ///
     /// Needs a Tokio runtime, and doesn't wait for the database, so a slow one can't keep the relay
     /// from starting. Whatever needs the database first waits for it.
-    pub fn from_env(secret: &str) -> Arc<Self> {
+    pub fn from_env(secret: &str, has_visitors: bool) -> Arc<Self> {
         let billing = BillingService::new_from_env();
         let preparing = billing.clone();
         tokio::spawn(async move {
@@ -48,6 +52,7 @@ impl Service {
             reports: Reports::new(db::url_from_env()),
             learning: is_learning_on()
                 .then(|| Learning::start(secret, db::url_from_env(), Rules::default())),
+            has_visitors,
         })
     }
 
@@ -69,7 +74,7 @@ impl Service {
         if !billing::is_billing_path(path) {
             return None;
         }
-        let (status, content_type, body) = billing::handle_billing_request(
+        let (status, content_type, mut body) = billing::handle_billing_request(
             &self.billing,
             request.peer,
             &request.method,
@@ -80,6 +85,9 @@ impl Service {
         .await;
         if status.starts_with("404") && !path.starts_with("/api/") {
             return None;
+        }
+        if path == "/landing" {
+            body = web::offer_reading(body, self.has_visitors);
         }
         Some(
             web::public_page(path, request, content_type, &body)
