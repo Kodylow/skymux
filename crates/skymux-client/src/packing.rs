@@ -374,8 +374,9 @@ fn read_kept_address(address: &str) -> Option<String> {
     let url = Url::parse(&address).ok()?;
     // What someone searches for names nothing to do, as in "cancel flight". Elsewhere `q` can hold
     // anything, and some sites put a path there.
+    let is_duckduckgo = url.as_str().starts_with("https://duckduckgo.com/?");
     let page = url.path().rsplit('/').next().unwrap_or("");
-    let is_search = page.contains("search") || url.as_str().starts_with("https://duckduckgo.com/?");
+    let is_search = is_duckduckgo || page.contains("search");
     let is_words =
         |name: &str, value: &str| is_search && name == "q" && !value.contains(['/', '\\']);
     let mut judged = url.clone();
@@ -383,7 +384,17 @@ fn read_kept_address(address: &str) -> Option<String> {
     judged.query_pairs_mut().clear().extend_pairs(others);
     let does_nothing = !is_action(&judged) && !holds_private_text(&url);
     let is_plain = public_site(&url).is_some() && does_nothing;
-    is_plain.then_some(address)
+    if !is_plain {
+        return None;
+    }
+    let words = url.query_pairs().find(|(name, _)| name == "q");
+    if let Some((_, words)) = words.filter(|_| is_duckduckgo) {
+        // Its usual results are empty without scripts. This is its own page for browsers without.
+        let mut results = Url::parse("https://html.duckduckgo.com/html/").ok()?;
+        results.query_pairs_mut().append_pair("q", &words);
+        return Some(results.into());
+    }
+    Some(address)
 }
 
 /// Whether [`pack_once`] would load anything on such a connection.
@@ -498,11 +509,14 @@ mod tests {
     fn only_plain_pages_and_searches_are_kept() {
         for page in [
             "https://a.b/news/senate-to-vote-on-aid-package",
-            "https://duckduckgo.com/?q=cancel+flight",
             "https://a.b/search?q=cancel+flight&page=2",
         ] {
             assert_eq!(read_kept_address(page).as_deref(), Some(page));
         }
+        assert_eq!(
+            read_kept_address("https://duckduckgo.com/?q=cancel+flight&t=x").as_deref(),
+            Some("https://html.duckduckgo.com/html/?q=cancel+flight")
+        );
         for other in [
             "https://a.b/cart/delete?item=5",
             "https://a.b/newsletter?unsubscribe=1",

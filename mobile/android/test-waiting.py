@@ -41,6 +41,7 @@ def wait_for(what, seconds, check):
             screenshot("failed")
             print([node.get("text") for node in screen() if node.get("text")])
             print(shell("dumpsys jobscheduler dev.skymux | grep -iE '7411|satisfied|required|expedited|metered' | head -30"))
+            print(shell(f"cat $(find /data/data/{APP} -name pack.json)"))
             print(shell("logcat -d -t 3000 | grep -iE 'skymux|JobScheduler' | tail -60"))
             raise AssertionError(f"waited {seconds} s for {what}")
         time.sleep(0.5)
@@ -184,6 +185,8 @@ def someone_who_waits_sees_the_page_itself():
 
 def it_works_while_skymux_is_on(relay_link):
     networks("wifi", "data")
+    # Android would only bring an open browser forward instead of starting the screens below.
+    shell(f"am force-stop {APP}")
     turn_on_boost(relay_link)
     networks()
     time.sleep(5)
