@@ -4,7 +4,7 @@ const [,,exe,proxy,url,key,to,ext,linksFile]=process.argv,sl=ms=>new Promise(r=>
 const links=fs.readFileSync(linksFile,'utf8');
 const dir=fs.mkdtempSync(os.tmpdir()+'/chr-');
 const agent='Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36';
-const ch=spawn(exe,['--headless=new','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-features=DnsOverHttpsUpgrade','--no-first-run','--window-size=1200,900','--user-agent='+agent,'--user-data-dir='+dir,'--remote-debugging-port=0',...(proxy!='-'?['--proxy-server='+proxy]:[]),...(ext!='-'?['--load-extension='+ext]:[]),...(key?['--ignore-certificate-errors-spki-list='+key]:[]),'about:blank'],{stdio:'ignore',detached:true});
+const ch=spawn(exe,['--headless=new','--no-sandbox','--disable-gpu','--disable-background-networking','--disable-component-update','--disable-sync','--disable-features=DnsOverHttpsUpgrade','--no-first-run','--window-size=1200,900','--user-agent='+agent,'--user-data-dir='+dir,'--remote-debugging-port=0',...(process.env.ECT?['--force-effective-connection-type='+process.env.ECT]:[]),...(proxy!='-'?['--proxy-server='+proxy]:[]),...(ext!='-'?['--load-extension='+ext]:[]),...(key?['--ignore-certificate-errors-spki-list='+key]:[]),'about:blank'],{stdio:'ignore',detached:true});
 let port;
 const get=path=>new Promise((r,j)=>http.get({host:'127.0.0.1',port,path},x=>{let s='';x.on('data',d=>s+=d);x.on('end',()=>r(JSON.parse(s)))}).on('error',j));
 async function attach(match=t=>t.type=='page'){const t=(await get('/json/list')).find(match);if(!t)return;const ws=new WebSocket(t.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j});
@@ -13,7 +13,7 @@ async function attach(match=t=>t.type=='page'){const t=(await get('/json/list'))
  s.ev=async e=>{const r=await s.send('Runtime.evaluate',{expression:e,returnByValue:true,awaitPromise:true});return r&&r.result&&r.result.value};return s}
 // As a reader has no debugger attached.
 const once=async(e,match)=>{try{const s=await attach(match);if(!s)return;const v=await s.ev(e);s.close();return v}catch{}};
-const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performance.getEntriesByName('first-contentful-paint')[0];return{o:performance.timeOrigin,act:n.activationStart||0,fcp:f?f.startTime:0,lcp:window.__l||0,first:n.responseStart,html:n.responseEnd,load:n.loadEventEnd,how:n.deliveryType||'',url:location.href,title:document.title.slice(0,50),text:document.body?document.body.innerText.length:0}})()";
+const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performance.getEntriesByName('first-contentful-paint')[0];return{o:performance.timeOrigin,act:n.activationStart||0,fcp:f?f.startTime:0,lcp:window.__l||0,first:n.responseStart,html:n.responseEnd,load:n.loadEventEnd,how:n.deliveryType||'',url:location.href,title:document.title.slice(0,50),text:document.body?document.body.innerText.length:0,net:navigator.connection?[navigator.connection.effectiveType,navigator.connection.rtt,navigator.connection.downlink].join():''}})()";
 (async()=>{for(let i=0;i<300&&!port;i++){await sl(50);try{port=+fs.readFileSync(dir+'/DevToolsActivePort','utf8').split('\n')[0]}catch{}}
  // The browser is open already and has shown a page of another site, as for anyone who browses.
  if(process.env.FIRST){await once(`void setTimeout(()=>location.href=${JSON.stringify(process.env.FIRST)})`);for(let i=0;i<150;i++){await sl(100);const m=await once(E);if(m&&m.url.startsWith('http')&&m.load>0)break}await sl(1500)}
@@ -27,7 +27,7 @@ const E="(()=>{const n=performance.getEntriesByType('navigation')[0],f=performan
  while(Date.now()<end){await sl(100);const v=await s.ev(E);m=v||m;if(m&&m.o>=t0-50&&(m.load>0||process.env.EARLY)&&m.fcp){done=done||Date.now();if(Date.now()-done>1500)break}}
  if(!m||m.o<t0-50)m=null;
  const at=x=>m&&x?Math.round(m.o+x-t0):null;
- const out=m?{first:at(m.first),html:at(m.html),fcp:at(m.fcp),lcp:at(m.lcp),load:at(m.load),status,title:m.title,text:m.text,reqs}:{};
+ const out=m?{first:at(m.first),html:at(m.html),fcp:at(m.fcp),lcp:at(m.lcp),load:at(m.load),status,title:m.title,net:m.net,text:m.text,reqs}:{};
  if(ext!='-')out.words=await once("chrome.scripting.getRegisteredContentScripts().then(a=>a.map(s=>s.id).join())",t=>t.type=='service_worker')||'';
  s.close();
  if(m&&m.fcp){const z=x=>Math.round((x+T0)*1000-t0),F=m.o+m.fcp-t0;out.water=Object.values(W).map(q=>[z(q.s),q.t?[z(q.t[0]),...q.t.slice(1)]:0,q.e?z(q.e):0,q.b||0,q.ty,q.pr,q.rb,q.pt,q.re,q.u,q.i]).filter(q=>q[0]<F).slice(0,90)}
