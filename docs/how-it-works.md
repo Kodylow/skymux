@@ -119,7 +119,7 @@ The next page of a site usually repeats much of the last one. SkyMux remembers p
 
 Over a satellite, a tap waits at least half a second for the page to come down. On a computer, SkyMux can load the pages you are likely to open next while you still read. It is off until you turn on **Load the next pages while I read** on the Express page.
 
-- **What it loads:** up to 6 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Opening a page stops what still loads for the last one.
+- **What it loads:** the text of up to 12 pages that the one you are on links to, from the same site only, by the same rules as [packing](#pack-before-a-flight). Their pictures load when you open one. Opening a page stops what still loads for the last one. All of it waits for everything else you do.
 - **Who sees it:** the relay can read these pages, and the site sees them loaded, whether or not you open them.
 - **What it brings:** on recordings of real plane Wi-Fi, 47 of 84 stories picked from the front pages of 15 news sites opened at once after ten seconds of reading. The others took about 1.2 seconds, as before.
 - **What it costs:** more data: 1.4 MB instead of 0.6 MB for a front page and one story in that test. SkyMux waits on an iPhone's hotspot, and while it adds mobile data to weak Wi-Fi, unless you allow **Use a phone's mobile data too**. Other hotspots look like Wi-Fi.
