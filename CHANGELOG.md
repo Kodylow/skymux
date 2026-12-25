@@ -10,8 +10,8 @@ command-line options, the relay protocol or the C interface; a patch version won
 ### Fixed
 
 - On Android, with a relay that carries calls, a call through a meeting server goes on after the connection
-  was gone for 5 seconds or longer. Before, it stayed silent until the app connected anew. After about 30
-  seconds, the app itself may end the call.
+  was gone for 5 seconds or longer. Before, it stayed silent until the app connected anew. Chrome ends a
+  call by itself after about 15 seconds without a connection.
 
 ### Faster
 
