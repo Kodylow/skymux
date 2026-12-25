@@ -30,9 +30,9 @@ npm runs as usual, with a line that says why, when a project uses workspaces or 
 
 pip asks for one thing at a time and waits for each answer. For `fastapi[standard]` it waits 177 times.
 
-With `skymux run`, a small helper runs beside pip. It uses pip's own code to work out what pip will ask for next, and asks for many things at once. pip then finds them on your computer. pip still chooses the versions and checks every file. The relay learns nothing new: it sees `pypi.org` and `files.pythonhosted.org`, as with any website.
+With `skymux run`, SkyMux works out what pip will ask for next, and asks for many things at once. pip then finds them on your computer. pip still chooses the versions and checks every file. The relay learns nothing new: it sees `pypi.org` and `files.pythonhosted.org`, as with any website.
 
-This needs pip 22.3 or newer. pip runs as usual, with a line that says why, when it is set to another index, or gets options such as `--platform` or `--no-binary`.
+This needs pip 22.3 or newer. pip runs as usual, with a line that says why, when it is set to another index, or an option isn't one that SkyMux knows, such as `--platform` or `--no-binary`.
 
 In `skymux run bash` and in AI coding tools, this covers `npm`, `pip`, `pip3` and `ssh`. It doesn't cover `python -m pip`, or the `pip` of a virtual environment that you activate inside. There, type `skymux run` in front again.
 

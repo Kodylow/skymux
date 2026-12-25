@@ -245,7 +245,7 @@ Measured on 24 December 2026 on a 4-core Linux cloud machine.
 
 ## Installing packages
 
-On recordings of real plane Wi-Fi, `skymux run npm install` took 23 seconds instead of 150 for a small project with Vite and React, and `skymux run pip install "fastapi[standard]"` took 37 instead of 176.
+On recordings of real plane Wi-Fi, `skymux run npm install` took 23 seconds instead of 150 for a small project with Vite and React, and `skymux run pip install "fastapi[standard]"` took 35 instead of 176.
 
 These are medians of ten runs each on 25 December 2026: two at different moments of each of five recordings, four from planes with high satellites and one from a Starlink plane. All 100 runs finished. "Times as fast" compares runs over the same moment and is their geometric mean.
 
@@ -254,12 +254,12 @@ These are medians of ten runs each on 25 December 2026: two at different moments
 | `npm install`, Vite and React, 308 packages | 150 s | 23 s | 6.0 | 71 → 21 MB |
 | `npm install express`, 65 packages | 27 s | 6.3 s | 3.9 | 1.8 → 1.4 MB |
 | `npm ci`, the first project with its lockfile | 23 s | 20 s | 1.2 | 21 → 21 MB |
-| `pip install "fastapi[standard]"`, 59 packages | 176 s | 37 s | 4.0 | 23 → 24 MB |
-| `pip install requests`, 5 packages | 17 s | 7.6 s | 2.0 | 1.2 → 1.3 MB |
+| `pip install "fastapi[standard]"`, 59 packages | 176 s | 35 s | 4.1 | 23 → 24 MB |
+| `pip install requests`, 5 packages | 17 s | 8.5 s | 1.8 | 1.2 → 1.3 MB |
 
 An earlier single run on each recording, with SkyMux as a plain proxy, was about as fast as without it for `git clone`, `cargo fetch`, `npm install` and `pip install` (1.0 to 1.1 times).
 
-With and without `skymux run`, npm wrote the same `package-lock.json` for 22 sets of popular packages, and pip chose the same versions for 19.
+With and without `skymux run`, npm wrote the same `package-lock.json` for 21 sets of popular packages, and pip chose the same versions for 18. One more set of each can't be installed, and failed the same way.
 
 What this does not show:
 

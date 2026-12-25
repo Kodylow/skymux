@@ -233,8 +233,9 @@ never sees npm's sign-in, because npm doesn't send it to another address.
 local proxy's address with only the addresses of the files changed, so pip checks each file against the hash
 from PyPI. It answers only requests that call themselves pip or carry `x-skymux-run`. A website can
 send neither without a preflight, which is never answered. Another program on the computer can use
-both registries, as it can use the proxy. `skymux run` runs a helper in pip's Python with the person's rights,
-as pip does, without the current folder on its path. It writes no files.
+both registries, as it can use the proxy. SkyMux asks PyPI for the packages that it expects pip to
+need, which can be a few more than pip asks for. It never does so when pip has another index, since
+names of private packages would then reach PyPI.
 
 `skymux run ssh` sits between the person's terminal and `ssh`, as `script` or `tmux` do, and so handles
 what is typed and shown, passwords included. It keeps the current screen in memory and writes nothing down.
