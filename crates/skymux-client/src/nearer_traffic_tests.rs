@@ -10,6 +10,7 @@ use std::net::IpAddr;
 
 const HELLO: &[u8] = b"\x16\x03\x01\x00\x05hello";
 const ANSWER: &[u8] = b"\x16\x03\x03\x00\x02ok";
+const MORE: &[u8] = b"more of the download";
 const HOST: &str = "localhost";
 /// So long that a direct connection is in time however busy this machine is.
 const FAR_RELAY: Duration = Duration::from_secs(60);
@@ -39,7 +40,7 @@ async fn relay() -> Arc<CarrierPool> {
     pool
 }
 
-/// Answers each hello, except the next one after `refuses` was set. Returns its port.
+/// Answers each hello, except the next one after `refuses` was set, and then echoes. Returns its port.
 async fn tls_site(refuses: Arc<AtomicBool>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -55,7 +56,8 @@ async fn tls_site(refuses: Arc<AtomicBool>) -> u16 {
                 }
                 assert_eq!(hello, HELLO);
                 let _ = conn.write_all(ANSWER).await;
-                let _ = conn.read_to_end(&mut Vec::new()).await;
+                let (mut from, mut to) = conn.split();
+                let _ = tokio::io::copy(&mut from, &mut to).await;
             });
         }
     });
@@ -212,6 +214,24 @@ async fn a_direct_connection_ends_when_the_device_leaves_the_network() {
         matches!(app.try_read(&mut [0; 1]), Ok(0))
     })
     .await;
+}
+
+/// What phones rely on: a download goes on when they leave the Wi-Fi, however near its site is.
+#[tokio::test]
+async fn always_relay_keeps_a_connection_when_the_device_leaves_the_network() {
+    let world = World::new(Some("127.0.0.1"), FAR_RELAY, |t| t.always_relay(true)).await;
+    let mut app = world.talk().await;
+    for _ in 0..3 {
+        world.traffic.network_changed();
+        world.pool.network_changed(true).await;
+        app.write_all(MORE).await.unwrap();
+        let mut echo = [0; MORE.len()];
+        tokio::time::timeout(Duration::from_secs(30), app.read_exact(&mut echo))
+            .await
+            .expect("the connection stalled")
+            .unwrap();
+        assert_eq!(echo, MORE);
+    }
 }
 
 #[tokio::test]

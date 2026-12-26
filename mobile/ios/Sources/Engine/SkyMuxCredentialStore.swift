@@ -111,7 +111,7 @@ public struct SkyMuxPairingConfig: Equatable {
         serverName: String,
         authToken: String?,
         pkiDir: String,
-        alwaysRelay: Bool = false,
+        alwaysRelay: Bool = true,
         relaySpkiPin: String? = nil
     ) {
         self.relay = relay
@@ -569,9 +569,10 @@ public final class SkyMuxCredentialStore {
     }
     #endif
 
-    /// Whether Boost also carries sites that are closer than the relay.
+    /// Whether Boost also carries sites that are closer than the relay. On until this person turns it
+    /// off, because a direct connection can't move from Wi-Fi to mobile data, and phones do that often.
     public func isAlwaysRelay() -> Bool {
-        defaults.bool(forKey: Self.keyAlwaysRelay)
+        (defaults.object(forKey: Self.keyAlwaysRelay) as? Bool) ?? true
     }
 
     public func setAlwaysRelay(_ always: Bool) {
@@ -826,7 +827,7 @@ public final class SkyMuxCredentialStore {
         // providerConfiguration, which would show nearby sites this iPhone's address.
         let alwaysRelay = (defaults.object(forKey: Self.keyAlwaysRelay) as? Bool)
             ?? (providerConfiguration[Self.keyAlwaysRelay] as? Bool)
-            ?? false
+            ?? true
         // Auth tokens are loaded exclusively from Keychain, never from providerConfiguration or UserDefaults.
         let authToken = try stored?.authToken ?? tokenStore.loadAuthToken()
 

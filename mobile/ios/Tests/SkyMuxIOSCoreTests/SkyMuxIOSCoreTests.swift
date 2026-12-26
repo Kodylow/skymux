@@ -320,7 +320,7 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         XCTAssertEqual(payload["socks_listen"] as? String, SkyMuxValidator.defaultSocksListen)
         XCTAssertEqual(payload["http_listen"] as? String, SkyMuxValidator.defaultHttpListen)
         XCTAssertNil(payload["control_listen"], "the unauthenticated control port must stay closed on iPhone")
-        XCTAssertEqual(payload["always_relay"] as? Bool, false)
+        XCTAssertEqual(payload["always_relay"] as? Bool, true, "downloads must survive leaving the Wi-Fi")
         XCTAssertNil(payload["ca_cert_path"])
         XCTAssertNil(payload["cert_path"])
         XCTAssertNil(payload["key_path"])
@@ -753,13 +753,13 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         }
 
         let before = try provider()
-        XCTAssertEqual(before["always_relay"] as? Bool, false)
-        XCTAssertEqual(try engineAlwaysUsesRelay(before), false)
-        XCTAssertEqual(try engineAlwaysUsesRelay(["always_relay": true]), true)
+        XCTAssertEqual(before["always_relay"] as? Bool, true)
+        XCTAssertEqual(try engineAlwaysUsesRelay(before), true)
+        XCTAssertEqual(try engineAlwaysUsesRelay(["always_relay": false]), false)
 
-        store.setAlwaysRelay(true)
-        XCTAssertEqual(try provider()["always_relay"] as? Bool, true)
-        XCTAssertEqual(try engineAlwaysUsesRelay(before), true, "iOS Settings may start with the older configuration")
+        store.setAlwaysRelay(false)
+        XCTAssertEqual(try provider()["always_relay"] as? Bool, false)
+        XCTAssertEqual(try engineAlwaysUsesRelay(before), false, "iOS Settings may start with the older configuration")
     }
 
     func testTunnelFailureCrossesFromExtensionToApp() {

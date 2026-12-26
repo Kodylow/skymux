@@ -14,7 +14,7 @@ public final class SkyMuxCompanionViewModel {
     /// The server used before this one.
     @Published public private(set) var previousServer: SkyMuxPairingConfig?
     /// Boost also carries sites that are closer than the server.
-    @Published public private(set) var alwaysRelay = false
+    @Published public private(set) var alwaysRelay = true
     @Published public private(set) var engine: SkyMuxEngineStatus?
     @Published public private(set) var lastFailureDetail: String?
     /// The server in use offers Express pages.

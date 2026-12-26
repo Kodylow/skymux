@@ -82,7 +82,7 @@ There is no App Store version yet. To run it on your own iPhone you need a Mac w
 
 - Websites stay encrypted between your device and the site. SkyMux never installs a certificate on your device.
 - The relay sees which sites you connect to, when, and how much data moves. It does not see what you send, except on pages you open in Express and those it loads ahead for them.
-- By default, sites that are closer to you than the relay open directly. They see your own internet address. Other sites may see it too, because SkyMux tries them directly to find out which are closer. The Wi-Fi's owner can see which sites you open, as without SkyMux. To send them through the relay too, use `skymux connect --always-relay`, or **Use Boost for nearby sites too** in the app's settings, under Advanced on Mac and iPhone. [More about this](docs/how-it-works.md#sites-closer-than-the-relay).
+- On a computer, sites that are closer to you than the relay open directly by default. They see your own internet address. Other sites may see it too, because SkyMux tries them directly to find out which are closer. The Wi-Fi's owner can see which sites you open, as without SkyMux. To send them through the relay too, use `skymux connect --always-relay`, or **Use Boost for nearby sites too** in the Mac app's settings, under Advanced. Phones send them through the relay unless you turn that setting off. [More about this](docs/how-it-works.md#sites-closer-than-the-relay).
 - The Mac and Android apps ask five airline pages whether you are on a flight. Settings stops them asking in the background.
 - The Android app asks ipinfo.io which network you are on. Bug reports you send go to your relay, or to `skymux.replit.app` if you have none.
 

@@ -43,7 +43,7 @@ pub(crate) struct FfiConfig {
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) direct_sites: Vec<String>,
-    #[serde(default)]
+    #[serde(default = "yes")]
     pub(crate) always_relay: bool,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
@@ -162,6 +162,11 @@ pub(crate) fn validate_loopback_listen(field: &str, addr: &str) -> anyhow::Resul
 pub(crate) fn parse_start_plan(cfg_str: &str) -> anyhow::Result<StartPlan> {
     let cfg: FfiConfig = serde_json::from_str(cfg_str)?;
     cfg.into_start_plan()
+}
+
+/// The apps are for phones, and only the relay carries a connection from Wi-Fi to mobile data.
+fn yes() -> bool {
+    true
 }
 
 impl FfiConfig {
@@ -315,13 +320,13 @@ mod tests {
     }
 
     #[test]
-    fn an_app_can_keep_nearby_sites_on_the_relay() {
+    fn nearby_sites_leave_the_relay_only_if_the_app_says_so() {
         let always_relay = |more: &str| {
             let cfg = format!(r#"{{"relay": "wss://relay.example.com/ws"{more}}}"#);
             parse_start_plan(&cfg).unwrap().listen.always_relay
         };
-        assert!(!always_relay(""));
-        assert!(always_relay(r#", "always_relay": true"#));
+        assert!(always_relay(""));
+        assert!(!always_relay(r#", "always_relay": false"#));
     }
 
     #[test]
