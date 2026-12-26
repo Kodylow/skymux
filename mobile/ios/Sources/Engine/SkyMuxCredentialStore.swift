@@ -102,6 +102,8 @@ public struct SkyMuxPairingConfig: Equatable {
     public let serverName: String
     public let authToken: String?
     public let pkiDir: String
+    /// Send sites that are closer than the relay through it too.
+    public let alwaysRelay: Bool
     public let relaySpkiPin: String?
 
     public init(
@@ -109,12 +111,14 @@ public struct SkyMuxPairingConfig: Equatable {
         serverName: String,
         authToken: String?,
         pkiDir: String,
+        alwaysRelay: Bool = true,
         relaySpkiPin: String? = nil
     ) {
         self.relay = relay
         self.serverName = serverName
         self.authToken = authToken
         self.pkiDir = pkiDir
+        self.alwaysRelay = alwaysRelay
         self.relaySpkiPin = relaySpkiPin
     }
 
@@ -449,7 +453,8 @@ public enum SkyMuxValidator {
             "server_name": serverName,
             "carriers": defaultCarriers,
             "socks_listen": defaultSocksListen,
-            "http_listen": defaultHttpListen
+            "http_listen": defaultHttpListen,
+            "always_relay": config.alwaysRelay
         ]
 
         if relay.lowercased().hasPrefix("wss://") {
@@ -498,6 +503,7 @@ public enum SkyMuxValidator {
 public final class SkyMuxCredentialStore {
     public static let keyRelay = "relay"
     public static let keyServerName = "server_name"
+    public static let keyAlwaysRelay = "always_relay"
     public static let keyAuthToken = "auth_token"
     public static let keySpkiPin = "relay_spki_pin_sha256"
     public static let keyMode = "connection_mode"
@@ -562,6 +568,16 @@ public final class SkyMuxCredentialStore {
         )
     }
     #endif
+
+    /// Whether Boost also carries sites that are closer than the relay. On until this person turns it
+    /// off, because a direct connection can't move from Wi-Fi to mobile data, and phones do that often.
+    public func isAlwaysRelay() -> Bool {
+        (defaults.object(forKey: Self.keyAlwaysRelay) as? Bool) ?? true
+    }
+
+    public func setAlwaysRelay(_ always: Bool) {
+        defaults.set(always, forKey: Self.keyAlwaysRelay)
+    }
 
     /// Whether SkyMux may compare ways of sending and tell the server which was faster. `nil` until
     /// this person has chosen.
@@ -694,6 +710,7 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDirURL.path,
+            alwaysRelay: isAlwaysRelay(),
             relaySpkiPin: spkiPin
         )
     }
@@ -731,7 +748,8 @@ public final class SkyMuxCredentialStore {
             relay: relay,
             serverName: serverName,
             authToken: nil,
-            pkiDir: pkiDirURL.path
+            pkiDir: pkiDirURL.path,
+            alwaysRelay: isAlwaysRelay()
         )
     }
 
@@ -751,6 +769,7 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDirURL.path,
+            alwaysRelay: isAlwaysRelay(),
             relaySpkiPin: defaults.string(forKey: Self.keySpkiPin)
         )
     }
@@ -804,6 +823,11 @@ public final class SkyMuxCredentialStore {
         let relay = (providerConfiguration[Self.keyRelay] as? String) ?? stored?.relay ?? ""
         let serverName = (providerConfiguration[Self.keyServerName] as? String) ?? stored?.serverName ?? ""
         let pkiDir = (providerConfiguration["pki_dir"] as? String) ?? stored?.pkiDir ?? pkiDirURL.path
+        // The saved choice comes first: iOS Settings can start the tunnel with an older
+        // providerConfiguration, which would show nearby sites this iPhone's address.
+        let alwaysRelay = (defaults.object(forKey: Self.keyAlwaysRelay) as? Bool)
+            ?? (providerConfiguration[Self.keyAlwaysRelay] as? Bool)
+            ?? true
         // Auth tokens are loaded exclusively from Keychain, never from providerConfiguration or UserDefaults.
         let authToken = try stored?.authToken ?? tokenStore.loadAuthToken()
 
@@ -816,6 +840,7 @@ public final class SkyMuxCredentialStore {
             serverName: serverName,
             authToken: authToken,
             pkiDir: pkiDir,
+            alwaysRelay: alwaysRelay,
             relaySpkiPin: (providerConfiguration[Self.keySpkiPin] as? String) ?? stored?.relaySpkiPin
         )
         try validateForTunnelStart(resolved)

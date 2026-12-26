@@ -10,12 +10,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 /// a moment to bind, so until this process ends it holds the UDP port of the same number, which tells
 /// the others to leave the TCP port alone.
 pub fn free_port() -> u16 {
+    // Every other port, because SkyMux also uses the one after its control port if it can.
     static NEXT: AtomicU32 = AtomicU32::new(0);
     (0..20_000)
         .map(|_| {
             let offset = std::process::id()
                 .wrapping_mul(101)
-                .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+                .wrapping_add(NEXT.fetch_add(2, Ordering::Relaxed));
             10_000 + (offset % 20_000) as u16
         })
         .find(|&port| {

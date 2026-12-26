@@ -58,9 +58,16 @@ public enum HelperLaunch {
 
     /// `server` is nil without Boost. The secret goes in the environment, never here,
     /// because other apps can read a process's arguments.
-    public static func arguments(server: String?, ports: HelperPorts, fastNames: Bool = false) -> [String] {
-        let mode = server.map { ["connect", "--relay", $0, "--carriers", "\(boostConnections)"] }
-            ?? ["connect", fastNames ? "--fast-names" : "--direct"]
+    public static func arguments(
+        server: String?, ports: HelperPorts, fastNames: Bool = false, alwaysRelay: Bool = false
+    ) -> [String] {
+        var mode = ["connect"]
+        if let server {
+            mode += ["--relay", server, "--carriers", "\(boostConnections)"]
+            if alwaysRelay { mode.append("--always-relay") }
+        } else {
+            mode.append(fastNames ? "--fast-names" : "--direct")
+        }
         return mode + [
             "--socks-listen", "127.0.0.1:\(ports.socks)",
             "--http-listen", "127.0.0.1:\(ports.http)",

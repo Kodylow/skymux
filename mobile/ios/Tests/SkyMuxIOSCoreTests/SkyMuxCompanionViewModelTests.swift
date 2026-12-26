@@ -672,6 +672,19 @@ final class SkyMuxCompanionViewModelTests: XCTestCase {
         XCTAssertEqual(tunnel.targets, [.direct])
     }
 
+    func testOpeningNearbySitesDirectlyRestartsWithTheChoice() throws {
+        try saveServer()
+        tunnel.move(to: .connected)
+        XCTAssertTrue(model.alwaysRelay)
+        model.setAlwaysRelay(false)
+        tunnel.move(to: .disconnected)
+        XCTAssertFalse(model.alwaysRelay)
+        guard case .relay(let config)? = tunnel.targets.last else {
+            return XCTFail("expected Boost to start again")
+        }
+        XCTAssertFalse(config.alwaysRelay)
+    }
+
     func testBoostWithoutAServerOpensTheForm() {
         model.setBoost(true)
         XCTAssertTrue(model.isConnectingServer)

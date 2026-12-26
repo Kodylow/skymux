@@ -13,6 +13,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<ClientLis
         http_listen: args.http_listen.clone(),
         control_listen: Some(args.control_listen.clone()),
         direct_sites: args.without_relay.clone(),
+        always_relay: args.always_relay,
         saved_pages: saved::pages(),
         learning: saved::learning(),
         packages: Some(Registries::new(

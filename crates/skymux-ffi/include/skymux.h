@@ -26,10 +26,16 @@ extern "C" {
  *   "socks_listen": "127.0.0.1:1080",
  *   "http_listen": "127.0.0.1:8080",
  *   "direct_sites": ["example.com"],   optional, see skymux_set_direct_sites()
+ *   "always_relay": true,
  *   "saved_pages_dir": "/path/to/a/private/folder",
  *   "lesson_file": "/path/to/a/private/file",
  *   "share_learning": false
  * }
+ *
+ * always_relay is optional. By default, the relay also carries sites that are closer than it. false
+ * opens those directly. They then see this device's own address, the network can see which sites are
+ * opened, and their connections end when the device changes network. While no relay answers, sites
+ * are opened directly either way.
  *
  * saved_pages_dir is optional. With it, http://<http_listen>/page?url=... opens a page saved there
  * at once, with or without a relay or a connection.

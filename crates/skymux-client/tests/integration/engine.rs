@@ -66,10 +66,43 @@ async fn direct_mode_has_the_dashboard_and_the_proxy_file() {
     let status = get(control, "/status").await;
     assert!(status.contains(r#""mode": "direct""#), "{status}");
     let pac = get(control, "/proxy.pac").await;
-    let proxy = format!("PROXY 127.0.0.1:{}", engine.proxies().http.port());
+    let proxy = format!("PROXY 127.0.0.1:{}", engine.proxies().optional.port());
     assert!(pac.contains(&proxy), "{pac}");
+    // The extension reads what browsers fetch, so with it they stay however far the internet is.
+    let status = get(control, "/status?from=extension").await;
+    assert!(status.contains(r#""mode": "direct""#), "{status}");
     let page = get(control, "/").await;
     assert!(page.starts_with("HTTP/1.1 200 OK"), "{page}");
+}
+
+/// A browser keeps the proxy file for hours. If the port in it were closed with a relay, the browser
+/// would go around the relay.
+#[tokio::test]
+async fn a_browser_with_an_old_proxy_file_stays_on_skymux_in_the_other_mode() {
+    let control = free_addr().await;
+    let cfg = || ClientListenConfig {
+        control_listen: Some(control.to_string()),
+        always_relay: true,
+        ..on_free_ports()
+    };
+    let engine = Engine::start(direct(), cfg()).await.unwrap();
+    let before = engine.proxies().optional;
+    assert_ne!(before, engine.proxies().http);
+    drop(engine);
+    // The servers are cancelled the next time the runtime runs.
+    tokio::task::yield_now().await;
+
+    let (_tmp, pool) = start_test_pool("engine-switch", loopback_egress_policy()).await;
+    let engine = Engine::start(pool.clone(), cfg()).await.unwrap();
+    assert_eq!(engine.proxies().optional, engine.proxies().http);
+    let site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = site.local_addr().unwrap();
+    let request = format!("CONNECT {at} HTTP/1.1\r\nHost: {at}\r\n\r\n");
+    let (answer, _) = tokio::join!(ask(before, request.as_bytes()), async {
+        drop(site.accept().await)
+    });
+    assert!(answer.starts_with(b"HTTP/1.1 200 "), "{answer:?}");
+    assert_eq!(pool.metrics().await.total_streams_opened, 1);
 }
 
 #[tokio::test]

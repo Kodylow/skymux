@@ -8,7 +8,8 @@
 
 import { finishDownloads } from "./downloads.js";
 
-const STATUS_URL = "http://127.0.0.1:19840/status";
+// Saying who asks keeps browsers on SkyMux without a relay, where they would leave it on far links.
+const STATUS_URL = "http://127.0.0.1:19840/status?from=extension";
 const QUIET_MS = 1500; // Longer than a satellite round trip, or a reply on its way looks like silence.
 const QUIET_BYTES = 8 * 1024;
 const WAIT_FOR_QUIET_MS = 45_000;

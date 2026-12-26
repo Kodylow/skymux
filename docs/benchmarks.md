@@ -218,6 +218,15 @@ This test looks only at opening connections. It was measured on 23 December 2026
 | First visit to a site, 600 ms link, nothing lost | 1,213 ms | 1,209 ms |
 | First two addresses for a site are dead, 600 ms link | 1,712 ms | 2,014 ms |
 
+Real pages on a high satellite, with Chrome set up by the automatic setup file. Measured on 25 December 2026 for the change that hands browsers straight to the sites there: 24 real sites, 28 recorded flights, 103 to 138 paired visits on GitHub's machines. Each number is the speed until text shows against no SkyMux, where 1 is level and more is faster, with 95% intervals.
+
+| | Before the change | After it |
+| --- | ---: | ---: |
+| First page | 0.99 (0.97 to 1.01) | 1.02 (level: half of the visits were no faster) |
+| Clicked link | 0.78 (0.72 to 0.85) | 0.99 (0.96 to 1.03) |
+
+In the last column three sites had answered before the browser opened. Without that, the first click came at 0.90 (0.84 to 0.97).
+
 What this does not show:
 
 - The 5% loss rate is an assumption, not a measurement from a plane.
@@ -298,7 +307,7 @@ $L score runs.jsonl --wrong
 
 ## Several relays
 
-With one far relay, SkyMux makes good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
+These were measured before SkyMux opened [sites closer than the relay](how-it-works.md#sites-closer-than-the-relay) directly, which changes the results for near websites. With one far relay, SkyMux made good connections slower. With [relays in several places](../deploy/README.md#several-places), it keeps up with a direct connection, and is faster to far websites.
 
 Seconds until a page of 75 files, 2.5 MB together, has finished loading in Chrome, on simulated links. Medians of 5 or 6 runs, first visit:
 

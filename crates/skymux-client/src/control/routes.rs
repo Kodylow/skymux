@@ -170,6 +170,9 @@ where
             .await
         }
         "/status" => {
+            if raw_target.ends_with("?from=extension") {
+                state.mode.extension_is_there();
+            }
             let resp = StatusResponse {
                 status: state.mode.status().await,
                 http_port: state.proxies.http.port(),
@@ -187,7 +190,10 @@ where
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/proxy.pac" => {
-            let pac = proxy_pac(&validated_host.host, state.proxies.http.port());
+            let pac = proxy_pac(
+                &validated_host.host,
+                state.mode.browsers_port(&state.proxies),
+            );
             write_control_response(
                 &mut stream,
                 "200 OK",

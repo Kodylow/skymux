@@ -117,7 +117,8 @@ public enum SkyMuxProviderConfigurationBuilder {
             keyMode: SkyMuxConnectionMode.relay.rawValue,
             "relay": relay,
             "server_name": serverName,
-            "pki_dir": config.pkiDir
+            "pki_dir": config.pkiDir,
+            SkyMuxCredentialStore.keyAlwaysRelay: config.alwaysRelay
         ]
 
         if let appGroup = appGroupIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),

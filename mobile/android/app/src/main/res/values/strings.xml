@@ -158,6 +158,8 @@
     <!-- Sites opened without Boost -->
     <string name="direct_sites">Sites without Boost</string>
     <string name="direct_sites_text">For sites that turn you away while Boost is on</string>
+    <string name="always_boost">Use Boost for nearby sites too</string>
+    <string name="always_boost_text">Keep this on so that downloads and other connections survive a change between Wi‑Fi and mobile data. Off, sites closer to you than the server open directly. That can be faster on ordinary Wi‑Fi, but those connections break when you change network. SkyMux then tries most sites directly to find the closer ones, so any site may see your phone\'s internet address, and the Wi‑Fi can see which sites you open. A change counts from the next time you turn SkyMux on. While Boost can\'t be reached, sites open directly either way.</string>
     <string name="direct_add">Add a site</string>
     <string name="direct_hint" translatable="false">example.com</string>
     <string name="direct_not_a_site">Type a site\'s name, such as example.com.</string>

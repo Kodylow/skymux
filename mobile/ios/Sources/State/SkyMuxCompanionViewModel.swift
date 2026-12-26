@@ -13,6 +13,8 @@ public final class SkyMuxCompanionViewModel {
     @Published public private(set) var savedConfig: SkyMuxPairingConfig?
     /// The server used before this one.
     @Published public private(set) var previousServer: SkyMuxPairingConfig?
+    /// Boost also carries sites that are closer than the server.
+    @Published public private(set) var alwaysRelay = true
     @Published public private(set) var engine: SkyMuxEngineStatus?
     @Published public private(set) var lastFailureDetail: String?
     /// The server in use offers Express pages.
@@ -242,6 +244,14 @@ public final class SkyMuxCompanionViewModel {
         }
     }
 
+    public func setAlwaysRelay(_ always: Bool) {
+        store.setAlwaysRelay(always)
+        reloadSettings()
+        if isBoostOn {
+            applySettings(startIfOff: false)
+        }
+    }
+
     /// Forget a typed code when the app leaves the screen.
     public func clearSensitiveInput() {
         serverCode = ""
@@ -403,6 +413,7 @@ public final class SkyMuxCompanionViewModel {
     // MARK: - Private
 
     private func reloadSettings() {
+        alwaysRelay = store.isAlwaysRelay()
         mode = store.connectionMode()
         previousServer = store.previousServer()
         sharesLearning = store.sharesLearning()

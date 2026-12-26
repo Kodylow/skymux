@@ -646,6 +646,7 @@ def turning_it_off_restores_the_network(_):
 
 
 def it_can_be_switched_fast(_):
+    place_when_off = find("main_switch")["bounds"]
     for _ in range(3):
         tap("main_switch")
         time.sleep(0.5)
@@ -655,6 +656,8 @@ def it_can_be_switched_fast(_):
     no_vpn_is_left()
     tap("main_switch")
     wait_for("On with Boost", 40, lambda: title() == "On with Boost")
+    # Otherwise a quick second tap misses it.
+    assert (place := find("main_switch")["bounds"]) == place_when_off, f"the switch moved from {place_when_off} to {place}"
     every_app_is_online()
 
 

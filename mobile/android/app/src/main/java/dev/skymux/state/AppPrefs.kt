@@ -56,6 +56,14 @@ internal class AppPrefs(context: Context) {
         get() = prefs.getBoolean("fast_names", false)
         set(value) = prefs.edit().putBoolean("fast_names", value).apply()
 
+    /**
+     * With Boost, send sites that are closer than the server through it too. On by default, because a
+     * direct connection can't move from Wi-Fi to mobile data, and phones do that often.
+     */
+    var alwaysBoost: Boolean
+        get() = prefs.getBoolean("always_boost", true)
+        set(value) = prefs.edit().putBoolean("always_boost", value).apply()
+
     /** When the saved pass ends, in seconds since 1970, or 0 when unknown or not a pass. */
     var passEndsAt: Long
         get() = prefs.getLong("pass_ends_at", 0L)

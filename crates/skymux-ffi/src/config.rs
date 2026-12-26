@@ -43,6 +43,8 @@ pub(crate) struct FfiConfig {
     pub(crate) control_listen: Option<String>,
     #[serde(default)]
     pub(crate) direct_sites: Vec<String>,
+    #[serde(default = "yes")]
+    pub(crate) always_relay: bool,
     #[serde(default)]
     pub(crate) saved_pages_dir: Option<PathBuf>,
     #[serde(default)]
@@ -162,6 +164,11 @@ pub(crate) fn parse_start_plan(cfg_str: &str) -> anyhow::Result<StartPlan> {
     cfg.into_start_plan()
 }
 
+/// The apps are for phones, and only the relay carries a connection from Wi-Fi to mobile data.
+fn yes() -> bool {
+    true
+}
+
 impl FfiConfig {
     fn validate_listeners(&self) -> anyhow::Result<()> {
         validate_loopback_listen("socks_listen", &self.socks_listen)?;
@@ -204,6 +211,7 @@ impl FfiConfig {
                 .into_iter()
                 .filter(|site| site_of(site).is_ok())
                 .collect(),
+            always_relay: self.always_relay,
             saved_pages: self.saved_pages(),
             learning: LearningConfig {
                 file: self.lesson_file.take(),
@@ -309,6 +317,16 @@ mod tests {
         let cfg = r#"{"relay": "wss://relay.example.com/ws", "spki_pin_sha256": "sha256/x"}"#;
         let err = parse_start_plan(cfg).err().expect("unknown key must fail");
         assert!(err.to_string().contains("spki_pin_sha256"), "got: {err}");
+    }
+
+    #[test]
+    fn nearby_sites_leave_the_relay_only_if_the_app_says_so() {
+        let always_relay = |more: &str| {
+            let cfg = format!(r#"{{"relay": "wss://relay.example.com/ws"{more}}}"#);
+            parse_start_plan(&cfg).unwrap().listen.always_relay
+        };
+        assert!(always_relay(""));
+        assert!(!always_relay(r#", "always_relay": false"#));
     }
 
     #[test]
