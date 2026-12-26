@@ -1,6 +1,7 @@
 //! Sites that someone chose to open without the relay, for example because they turn away visitors
 //! from data centres. Such a site, and the network, sees this device as it would without SkyMux.
 
+use crate::nearer::same_name;
 use anyhow::{anyhow, Result};
 use std::collections::BTreeSet;
 use tokio::sync::watch;
@@ -41,7 +42,7 @@ fn holds(sites: &BTreeSet<String>, host: &str) -> bool {
     if sites.is_empty() {
         return false;
     }
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    let host = same_name(host);
     let mut rest = Some(host.as_str());
     while let Some(name) = rest {
         if sites.contains(name) {

@@ -320,6 +320,7 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         XCTAssertEqual(payload["socks_listen"] as? String, SkyMuxValidator.defaultSocksListen)
         XCTAssertEqual(payload["http_listen"] as? String, SkyMuxValidator.defaultHttpListen)
         XCTAssertNil(payload["control_listen"], "the unauthenticated control port must stay closed on iPhone")
+        XCTAssertEqual(payload["always_relay"] as? Bool, true, "downloads must survive leaving the Wi-Fi")
         XCTAssertNil(payload["ca_cert_path"])
         XCTAssertNil(payload["cert_path"])
         XCTAssertNil(payload["key_path"])
@@ -737,6 +738,28 @@ final class SkyMuxIOSCoreTests: XCTestCase {
         {"relay":"wss://other.example.com/mux","auth_token":"t","relay_spki_pin_sha256":"sha256/short"}
         """))
         XCTAssertEqual(try store.loadConfig()?.relay, "wss://relay.example.com/mux", "a bad pin must change nothing")
+    }
+
+    func testChoiceToAlwaysUseTheRelayReachesTheEngine() throws {
+        try store.importPairingBundle(jsonString: #"{"relay":"wss://relay.example.com/mux","auth_token":"t"}"#)
+        func provider() throws -> [String: Any] {
+            try SkyMuxProviderConfigurationBuilder.buildProviderConfiguration(
+                config: XCTUnwrap(try store.loadConfig()), appGroupIdentifier: nil, keychainAccessGroup: nil
+            )
+        }
+        func engineAlwaysUsesRelay(_ provider: [String: Any]) throws -> Bool? {
+            let config = try store.resolveTunnelStartConfig(providerConfiguration: provider)
+            return try SkyMuxValidator.buildEnginePayload(config: config)["always_relay"] as? Bool
+        }
+
+        let before = try provider()
+        XCTAssertEqual(before["always_relay"] as? Bool, true)
+        XCTAssertEqual(try engineAlwaysUsesRelay(before), true)
+        XCTAssertEqual(try engineAlwaysUsesRelay(["always_relay": false]), false)
+
+        store.setAlwaysRelay(false)
+        XCTAssertEqual(try provider()["always_relay"] as? Bool, false)
+        XCTAssertEqual(try engineAlwaysUsesRelay(before), false, "iOS Settings may start with the older configuration")
     }
 
     func testTunnelFailureCrossesFromExtensionToApp() {

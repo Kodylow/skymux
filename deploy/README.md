@@ -48,7 +48,7 @@ Devices learn of it the next time they connect. From then on, one of their conne
 
 ## Several places
 
-A relay far away makes pages slower: every trip goes through it, wherever the website is. If you use the internet in different parts of the world, or fly, put a relay in more than one place. Devices then use the nearest one, and change by themselves when another becomes nearer. For a website far from there, the relays work together: the one near you passes the connection to the one near the website, if that is faster.
+A relay far away makes pages slower: every trip goes through it, unless the website [is closer to you than the relay](../docs/how-it-works.md#sites-closer-than-the-relay). If you use the internet in different parts of the world, or fly, put a relay in more than one place. Devices then use the nearest one, and change by themselves when another becomes nearer. For a website far from there, the relays work together: the one near you passes the connection to the one near the website, if that is faster.
 
 You already have a relay and want to add one. On the server you have, run:
 

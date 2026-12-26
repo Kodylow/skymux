@@ -1,7 +1,7 @@
 //! Racing connection attempts, and reusing the loser of a race.
 
 use super::accelerator::{smoothed, DirectAccelerator, Name, NetworkState, Spare};
-use super::destination::is_self_connection;
+use super::destination::{embedded_ipv4, is_private_network, is_self_connection};
 use anyhow::{anyhow, Result};
 use socket2::{SockRef, TcpKeepalive};
 use std::collections::VecDeque;
@@ -64,6 +64,57 @@ impl DirectAccelerator {
                 Err(e)
             }
         }
+    }
+
+    /// The same, but only to a site on the internet. A name that leads to a private address belongs to
+    /// a service on this network, or to a site for which the network made an answer up.
+    pub(crate) async fn dial_public(self: &Arc<Self>, host: &str, port: u16) -> Result<TcpStream> {
+        let host = host.to_ascii_lowercase();
+        // Only these addresses, because another look at the name might lead to a private one.
+        let addrs = self.look_up_public(&host, port).await?;
+        let is_checked = |site: &TcpStream| {
+            let peer = site.peer_addr();
+            peer.is_ok_and(|peer| addrs.contains(&peer.ip()))
+        };
+        if let Some(site) = self.take_spare(&host, port).filter(is_checked) {
+            self.streams_opened.fetch_add(1, Ordering::Relaxed);
+            return Ok(site);
+        }
+        match self.race(&host, port, &addrs).await {
+            Ok(dialed) => {
+                self.streams_opened.fetch_add(1, Ordering::Relaxed);
+                Ok(dialed.stream)
+            }
+            Err(e) => {
+                self.failed_dials.fetch_add(1, Ordering::Relaxed);
+                // The site may have moved since it was looked up.
+                self.network().dns.remove(&self.name(&host, port));
+                Err(e)
+            }
+        }
+    }
+
+    /// Remembers the address for [`dial_public`](Self::dial_public), and fails if that would.
+    pub(crate) async fn look_up_public(
+        self: &Arc<Self>,
+        host: &str,
+        port: u16,
+    ) -> Result<Vec<IpAddr>> {
+        let addrs: Vec<IpAddr> = match host.parse() {
+            Ok(ip) => {
+                self.check_destination(ip, port, true)?;
+                vec![ip]
+            }
+            Err(_) => {
+                let host = host.to_ascii_lowercase();
+                self.resolve_allowed(&host, port).await?
+            }
+        };
+        let is_private = |ip| is_private_network(embedded_ipv4(ip));
+        if addrs.iter().copied().any(is_private) {
+            return Err(anyhow!("{host}:{port} is on this network"));
+        }
+        Ok(addrs)
     }
 
     async fn resolve_and_race(self: &Arc<Self>, host: &str, port: u16) -> Result<Dialed> {

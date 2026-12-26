@@ -156,6 +156,16 @@ downloads are not faster there.
 
 ### Changed
 
+- **On a computer, sites closer to you than the relay now open directly.** On ordinary Wi-Fi a relay in
+  another region could only make them slower. SkyMux tries both ways at once when you first open a
+  site, so far sites lose hardly any time. A connection that the Wi-Fi blocks moves to the relay. With
+  a relay more than 150 ms away, as on most satellite Wi-Fi, nothing changes.
+  **This shows more to others:** those sites see your own internet address instead of the relay's, and
+  the Wi-Fi's owner can see which sites you open, as without SkyMux. Their downloads also break off when
+  you change network. To send everything through the relay, start with `skymux connect --always-relay`
+  or turn on **Use Boost for nearby sites too** in the Mac app's settings, under Advanced.
+  On phones nothing changes unless you turn that setting off, because they change network often.
+  [How it works](docs/how-it-works.md#sites-closer-than-the-relay).
 - The SkyMux server and relays from `deploy/install.sh` offer Express without a setting. You still
   choose each page, and the relay can read only those. Turn it off with `--no-express` in
   `deploy/install.sh`, or `SKYMUX_EXPRESS_PAGES=false` on Replit. A relay you already run keeps what
@@ -165,6 +175,11 @@ downloads are not faster there.
 
 ### Faster
 
+- **Links on satellite Wi-Fi without a relay.** Behind any proxy on the same computer, Chrome takes a slow
+  network for a fast one and fills it. So on a high satellite, SkyMux without a relay now hands browsers
+  that use its automatic setup, as with the Mac app, straight to the sites. On recorded planes a clicked
+  link then showed its text as soon as without SkyMux. Before, it took 1.3 times as long on average.
+  Browsers with the SkyMux extension stay.
 - Downloads and small requests go on sooner after your connection was gone for a few seconds, as in a tunnel. In our
   tests, a download went on after 0.2 seconds instead of 0.7 on mobile data, and after 2.8 instead of 3.9
   on a high satellite. The connections were simulated.
@@ -255,6 +270,7 @@ downloads are not faster there.
 
 ### Fixed
 
+- Android: the main switch stays in its place when SkyMux turns on, so a quick second tap no longer misses it.
 - On Android, SkyMux turns on soon after you sign in to the plane's Wi-Fi, also when you signed in with
   your browser. Before, that could take ten minutes.
 - On Android, SkyMux comes back by itself when Android ends the app to free memory.

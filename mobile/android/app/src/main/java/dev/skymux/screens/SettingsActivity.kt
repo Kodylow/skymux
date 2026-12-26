@@ -68,6 +68,7 @@ class SettingsActivity : Page() {
         val store = CredentialStore(this)
         toggle(R.id.shake_row, R.id.shake_switch, prefs.shakeToReport) { prefs.shakeToReport = it }
         toggle(R.id.share_row, R.id.share_switch, prefs.shareLearning == true, ::chooseSharing)
+        toggle(R.id.always_row, R.id.always_switch, prefs.alwaysBoost) { prefs.alwaysBoost = it }
         toggle(R.id.names_row, R.id.names_switch, prefs.fastNames, ::chooseFastNames)
         findViewById<TextView>(R.id.version).text =
             getString(R.string.version, BuildConfig.VERSION_NAME)
@@ -108,7 +109,9 @@ class SettingsActivity : Page() {
 
     private fun showDirectRow() {
         val row = findViewById<RowView>(R.id.direct_row)
-        row.show(CredentialStore(this).hasRelay())
+        val hasServer = CredentialStore(this).hasRelay()
+        row.show(hasServer)
+        findViewById<View>(R.id.always_row).show(hasServer)
         row.summary = DirectSites(this).all.joinToString(", ").ifEmpty { getString(R.string.direct_sites_text) }
     }
 

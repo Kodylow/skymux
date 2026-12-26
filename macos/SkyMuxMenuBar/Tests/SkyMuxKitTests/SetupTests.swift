@@ -102,6 +102,16 @@ final class SetupTests: XCTestCase {
         XCTAssertFalse(boost.contains { $0.contains("token") })
     }
 
+    func testNearbySitesUseBoostOnlyWhenAsked() {
+        let flag = "--always-relay"
+        let ports = HelperPorts()
+        let server = "wss://relay.example.com/mux"
+        XCTAssertFalse(HelperLaunch.arguments(server: server, ports: ports).contains(flag))
+        XCTAssertTrue(HelperLaunch.arguments(server: server, ports: ports, alwaysRelay: true).contains(flag))
+        // The helper refuses the flag without a relay.
+        XCTAssertFalse(HelperLaunch.arguments(server: nil, ports: ports, alwaysRelay: true).contains(flag))
+    }
+
     func testCheckupArgumentsAndSteps() {
         XCTAssertEqual(HelperLaunch.fixArguments(server: nil), ["fix", "--json"])
         XCTAssertEqual(

@@ -17,6 +17,8 @@
 
         <include layout="@layout/home_header" />
 
+        <!-- Not centered: the switch would move whenever the text around it changes, and a second quick
+             tap would miss it. -->
         <FrameLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -26,7 +28,7 @@
                 layout="@layout/home_hero"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_gravity="center_vertical" />
+                android:layout_marginTop="48dp" />
         </FrameLayout>
 
         <include layout="@layout/home_rows" />

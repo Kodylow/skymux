@@ -21,11 +21,12 @@ use tokio_rustls::TlsAcceptor;
 /// Ports come from below the kernel's ephemeral range, so an outgoing connection made by another
 /// test can never take the port between this check and the real bind.
 pub async fn free_addr() -> SocketAddr {
+    // Every other port, because an engine with a control port tries to use the one after it.
     static NEXT: AtomicU32 = AtomicU32::new(0);
     loop {
         let offset = std::process::id()
             .wrapping_mul(101)
-            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+            .wrapping_add(NEXT.fetch_add(2, Ordering::Relaxed));
         let port = 10_000 + (offset % 20_000) as u16;
         // Another test program holds the UDP port when its own server is about to use the number.
         if std::net::UdpSocket::bind(("127.0.0.1", port)).is_ok()

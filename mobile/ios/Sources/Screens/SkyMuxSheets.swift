@@ -89,6 +89,7 @@ struct SkyMuxSettingsSheet: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var isConfirmingRemoval = false
+    @State private var isAdvancedOpen = false
     @State private var report: SkyMuxReport?
     @State private var reportMessage: String?
 
@@ -98,6 +99,7 @@ struct SkyMuxSettingsSheet: View {
             sharing
             problemReport
             if model.savedConfig != nil {
+                advanced
             }
             SkyMuxPrivacyLink()
             Text("SkyMux \(Self.version)")
@@ -181,6 +183,22 @@ struct SkyMuxSettingsSheet: View {
                 SkyMuxMessage(text: message)
             }
         }
+        .modifier(SkyMuxCard())
+    }
+
+    private var advanced: some View {
+        DisclosureGroup("Advanced", isExpanded: $isAdvancedOpen) {
+            Toggle(isOn: Binding(get: { model.alwaysRelay }, set: { model.setAlwaysRelay($0) })) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Use Boost for nearby sites too")
+                    Text("Keep this on so that downloads and other connections survive a change between Wi‑Fi and mobile data. Off, sites closer to you than the server open directly. That can be faster on ordinary Wi‑Fi, but those connections break when you change network. SkyMux then tries most sites directly to find the closer ones, so any site may see your iPhone's internet address, and the Wi‑Fi can see which sites you open. While Boost can't be reached, sites open directly either way.")
+                        .font(.subheadline)
+                        .foregroundColor(SkyColor.inkMuted)
+                }
+            }
+            .padding(.top, 12)
+        }
+        .foregroundColor(SkyColor.ink)
         .modifier(SkyMuxCard())
     }
 
