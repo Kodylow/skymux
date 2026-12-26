@@ -35,7 +35,8 @@ const LEFT_WAITING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10
 const RELAY_PORT: u16 = 443;
 const MAX_LEARNED: usize = 256;
 /// An app that finishes encryption sends more than this. One that ends the connection with less has
-/// turned the site's certificate down, as with a Wi-Fi that answers in the name of a site it blocks.
+/// turned the site's certificate down, as with a Wi-Fi that answers in the name of a site it blocks,
+/// or was cut off.
 const TURNED_DOWN: usize = 57;
 /// A site that is near answers sooner than this, however slow it is itself and however full the link.
 const SLOW_ANSWER: Duration = Duration::from_millis(400);
@@ -311,9 +312,18 @@ impl AppTraffic {
     ) -> Result<()> {
         let count = |bytes| self.direct.count_sent(bytes);
         let answer = tokio::select! {
-            answer = ask_directly(&mut app, &mut site, count) => answer?,
+            answer = ask_directly(&mut app, &mut site, count) => Some(answer?),
+            () = self.direct.network_left() => None,
+        };
+        let answer = match answer {
+            Some(answer) => answer,
             // Nothing is lost yet, so the relay can carry on.
-            () = self.direct.network_left() => Answer::Refused,
+            None if app.is_repeatable() => Answer::Refused,
+            None => {
+                let (reader, writer) = app.into_halves();
+                S::reset(reader, writer);
+                return Err(anyhow!("the device left the network"));
+            }
         };
         if answer == Answer::Refused {
             self.note(&trial, false);
@@ -351,7 +361,7 @@ impl AppTraffic {
             () = self.direct.network_left() => Err(anyhow!("the device left the network")),
         };
         let turned_down = match answer {
-            Answer::Arrived(_) => (1..=TURNED_DOWN).contains(&used.sent.load(Ordering::Relaxed)),
+            Answer::Arrived(_) => used.sent.load(Ordering::Relaxed) <= TURNED_DOWN,
             _ => has_asked && !used.replied.load(Ordering::Relaxed),
         };
         if turned_down {
@@ -388,7 +398,10 @@ impl AppTraffic {
                 return Err(anyhow!("the relay is away"));
             }
         };
-        if self.falls_back && !used.replied.load(Ordering::Relaxed) {
+        // It asks the Wi-Fi about the site, which someone who sends everything through the relay
+        // doesn't want.
+        let may_ask = self.falls_back && self.nearer.is_some();
+        if may_ask && !used.replied.load(Ordering::Relaxed) {
             self.check_if_on_board(host).await;
         }
         result

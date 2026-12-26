@@ -84,7 +84,7 @@ impl<S: AppStream> Opened<S> {
     }
 
     /// Whether everything so far may be sent again on another connection.
-    fn is_repeatable(&self) -> bool {
+    pub(crate) fn is_repeatable(&self) -> bool {
         hello_len(&self.first) == self.first.len()
     }
 
@@ -137,8 +137,8 @@ impl RelayTime {
 ///
 /// Looking up the address doesn't count, because the way to the name server says nothing about the way
 /// to the site.
-pub(crate) async fn dial_sooner(
-    look_up: impl Future<Output = anyhow::Result<()>>,
+pub(crate) async fn dial_sooner<A>(
+    look_up: impl Future<Output = anyhow::Result<A>>,
     dial: impl Future<Output = anyhow::Result<TcpStream>>,
     relay_took: oneshot::Receiver<Duration>,
 ) -> Option<TcpStream> {
@@ -147,7 +147,7 @@ pub(crate) async fn dial_sooner(
         said: None,
     };
     tokio::select! {
-        looked_up = look_up => looked_up.ok()?,
+        looked_up = look_up => drop(looked_up.ok()?),
         () = relay.is_over(Instant::now(), LOOK_UP_SHARE) => return None,
     }
     let start = Instant::now();

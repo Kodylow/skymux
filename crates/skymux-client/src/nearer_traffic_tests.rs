@@ -196,6 +196,13 @@ async fn a_certificate_that_the_app_turns_down_sends_the_next_try_to_the_relay()
 }
 
 #[tokio::test]
+async fn a_site_that_is_cut_off_after_its_answer_sends_the_next_try_to_the_relay() {
+    let world = World::new(Some("127.0.0.1"), FAR_RELAY, |t| t.without_fallback()).await;
+    drop(world.talk().await);
+    eventually("known as far", async || world.is_known_as_far()).await;
+}
+
+#[tokio::test]
 async fn a_direct_connection_ends_when_the_device_leaves_the_network() {
     let world = World::new(Some("127.0.0.1"), FAR_RELAY, |t| t.without_fallback()).await;
     let app = world.talk().await;
@@ -216,6 +223,22 @@ async fn always_relay_never_even_looks_a_site_up() {
     let _app = world.talk().await;
     assert_eq!(world.ways().await, (0, 1));
     assert_eq!(world.direct.counters().dns_cache_misses, 0);
+}
+
+/// The Wi-Fi's name server must not be able to draw sites away from the relay.
+#[tokio::test]
+async fn always_relay_asks_nobody_about_a_site_that_gave_no_answer() {
+    for (always, lookups) in [(true, 0), (false, 1)] {
+        let world = World::new(Some("10.1.2.3"), Duration::ZERO, |t| t.always_relay(always)).await;
+        let (app, ours) = tokio::io::duplex(1024);
+        let stream = world.pool.open_stream(HOST, world.port).await.unwrap();
+        drop(app);
+        let traffic = world.traffic.clone();
+        let carried = traffic.tunnel_relayed(ours, Vec::new(), stream, HOST, world.port);
+        let _ = tokio::time::timeout(Duration::from_secs(10), carried).await;
+        assert_eq!(world.direct.counters().dns_cache_misses, lookups);
+        assert_eq!(world.traffic.is_for_relay(HOST, 443), always);
+    }
 }
 
 #[tokio::test]
