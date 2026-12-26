@@ -136,7 +136,7 @@ impl Engine {
             Mode::Relay(pool) => {
                 let share = shares_learning.subscribe();
                 servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
-                let when_down = Arc::new(through().relay_any_port());
+                let when_down = Arc::new(through().only_when_down());
                 let computer_route = if cfg.direct_when_down {
                     &when_down
                 } else {

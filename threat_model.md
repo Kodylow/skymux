@@ -168,7 +168,7 @@ Someone who needs that uses `--always-relay`, or the same setting in the Mac app
 iPhone that setting is on by default. On Android and iPhone, the fallback for a relay that is down still
 connects directly. The Mac app does the same from the start of an outage. With the setting on, it waits 15
 seconds and then gives the Mac its own network settings back, so sites see the device's address then too.
-`skymux connect` never does, unless it was started with `--direct-when-down`. When the relay gets no answer from a site there, SkyMux looks its name up on the network, and
+`skymux connect` never does, unless it was started with `--direct-when-down`. On Android and iPhone, when the relay gets no answer from a site, SkyMux looks its name up on the network, and
 opens it directly from then on if the name leads to a private address, as services on board a plane do. So a
 hostile network can draw a site to itself that way, too.
 
