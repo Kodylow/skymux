@@ -71,7 +71,7 @@ final class SetupTests: XCTestCase {
     }
 
     func testStatusDecodesWithAndWithoutBoostCounters() throws {
-        let direct = #"{"live_carriers":1,"target_carriers":1,"avg_rtt_ms":610.5,"hedged_failovers":2}"#
+        let direct = #"{"healthy_carriers":1,"target_carriers":1,"avg_rtt_ms":610.5,"hedged_failovers":2}"#
         XCTAssertEqual(
             try JSONDecoder().decode(HelperStatus.self, from: Data(direct.utf8)),
             HelperStatus(live: 1, target: 1, delayMs: 610.5, backupFirst: 2, replaced: 0)
@@ -80,7 +80,7 @@ final class SetupTests: XCTestCase {
 
     func testStatusReadsWhyTheServerRefused() throws {
         func isRefused(_ failure: String) throws -> Bool {
-            let json = #"{"live_carriers":0,"target_carriers":8,"last_failure":\#(failure)}"#
+            let json = #"{"live_carriers":3,"healthy_carriers":0,"target_carriers":8,"last_failure":\#(failure)}"#
             return try JSONDecoder().decode(HelperStatus.self, from: Data(json.utf8)).isRefused
         }
         XCTAssertTrue(try isRefused(#"{"reason":"pass_rejected","at_unix_ms":123}"#))
@@ -110,6 +110,12 @@ final class SetupTests: XCTestCase {
         XCTAssertTrue(HelperLaunch.arguments(server: server, ports: ports, alwaysRelay: true).contains(flag))
         // The helper refuses the flag without a relay.
         XCTAssertFalse(HelperLaunch.arguments(server: nil, ports: ports, alwaysRelay: true).contains(flag))
+
+        // While the server is away, sites open directly unless they may see only the server.
+        let direct = "--direct-when-down"
+        XCTAssertTrue(HelperLaunch.arguments(server: server, ports: ports).contains(direct))
+        XCTAssertFalse(HelperLaunch.arguments(server: server, ports: ports, alwaysRelay: true).contains(direct))
+        XCTAssertFalse(HelperLaunch.arguments(server: nil, ports: ports).contains(direct))
     }
 
     func testCheckupArgumentsAndSteps() {
@@ -151,7 +157,7 @@ final class SetupTests: XCTestCase {
     func testEveryStateHasShortPlainWords() {
         let states: [ConnectionState] = [
             .off, .signIn, .noInternet, .failed(.noConnection), .failed(.helperMissing), .connecting,
-            .reconnecting, .slow, .on, .boost,
+            .reconnecting, .slow, .on, .boost, .boostAway,
         ]
         for state in states {
             XCTAssertFalse(state.title.isEmpty)

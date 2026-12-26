@@ -136,11 +136,17 @@ impl Engine {
             Mode::Relay(pool) => {
                 let share = shares_learning.subscribe();
                 servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
-                spawn_socks(&mut servers, &without_fallback, socks, &slots);
+                let when_down = Arc::new(through().only_when_down());
+                let computer_route = if cfg.direct_when_down {
+                    &when_down
+                } else {
+                    &without_fallback
+                };
+                spawn_socks(&mut servers, computer_route, socks, &slots);
                 let http_route = if cfg.http_falls_back {
                     &traffic
                 } else {
-                    &without_fallback
+                    computer_route
                 };
                 spawn_http(&mut servers, http_route, http, &slots, &pages);
                 // A browser may still go by the setup file from before a switch to the relay. If this

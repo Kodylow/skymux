@@ -14,6 +14,8 @@ public enum ConnectionState: Equatable, Sendable {
     case slow
     case on
     case boost
+    /// Boost is chosen but its server doesn't answer, so the Mac is back on plain Wi-Fi meanwhile.
+    case boostAway
 
     public var title: String {
         switch self {
@@ -26,6 +28,7 @@ public enum ConnectionState: Equatable, Sendable {
         case .slow: return "On, but \(wifi) is slow"
         case .on: return "On"
         case .boost: return "On with Boost"
+        case .boostAway: return "On, without Boost"
         }
     }
 
@@ -40,6 +43,7 @@ public enum ConnectionState: Equatable, Sendable {
         case .slow: return "Boost may help."
         case .on: return "Working on this \(wifi)."
         case .boost: return "Using several connections at once."
+        case .boostAway: return "Boost can't be reached. It will come back by itself."
         }
     }
 
@@ -56,7 +60,7 @@ public enum ConnectionState: Equatable, Sendable {
     public var tone: Tone {
         switch self {
         case .off: return .quiet
-        case .signIn, .noInternet, .reconnecting, .slow: return .caution
+        case .signIn, .noInternet, .reconnecting, .slow, .boostAway: return .caution
         case .failed: return .danger
         case .connecting, .on, .boost: return .accent
         }
@@ -66,7 +70,7 @@ public enum ConnectionState: Equatable, Sendable {
         switch self {
         case .off: return .outline
         case .connecting, .reconnecting: return .faded
-        case .on, .boost, .slow: return .filled
+        case .on, .boost, .slow, .boostAway: return .filled
         case .signIn, .noInternet, .failed: return .attention
         }
     }

@@ -56,6 +56,7 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(session.state(now: at(3)), .reconnecting)
         XCTAssertEqual(session.helperReported(dead, now: at(14)), [])
         XCTAssertEqual(session.helperReported(dead, now: at(15)), [.restoreProxy])
+        XCTAssertEqual(session.state(now: at(15)), .boostAway)
         XCTAssertEqual(session.helperReported(dead, now: at(16)), [])
         XCTAssertEqual(session.helperReported(good, now: at(20)), [.useProxy])
         XCTAssertEqual(session.state(now: at(20)), .boost)

@@ -33,6 +33,7 @@ These are known limits rather than vulnerabilities:
 
 - A relay operator can see which hosts and ports you connect to, though not the contents of HTTPS.
 - On a computer, sites that are closer to you than the relay are opened directly by default. They see your own address, others may see it when the client tests how near they are, and the network you are on can see which sites you open. `--always-relay`, or **Use Boost for nearby sites too** in the Mac app, turns that off. On phones that setting is on by default.
+- While the relay can't be reached, the phone and Mac apps open sites directly, whatever that setting says, so sites see your own address. `skymux connect` does so only with `--direct-when-down`.
 - Someone who already controls your unlocked device can read what SkyMux stores there.
 
 [threat_model.md](threat_model.md) has the full picture.

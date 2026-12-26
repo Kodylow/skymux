@@ -39,7 +39,8 @@ fn printed_and_scripted_command_lines_keep_parsing() {
         "skymux connect --relay wss://relay.example.com/mux --auth-token CODE",
         // The Mac app
         "skymux connect --direct --socks-listen 127.0.0.1:1080 --http-listen 127.0.0.1:8080 --control-listen 127.0.0.1:19840",
-        "skymux connect --relay wss://r.example/mux --carriers 8 --control-listen 127.0.0.1:19840",
+        "skymux connect --relay wss://r.example/mux --carriers 8 --direct-when-down --control-listen 127.0.0.1:19840",
+        "skymux connect --relay wss://r.example/mux --carriers 8 --always-relay --control-listen 127.0.0.1:19840",
         "skymux connect --whole-mac",
         "skymux macos-proxy on",
         // docs/troubleshooting.md
@@ -58,6 +59,12 @@ fn printed_and_scripted_command_lines_keep_parsing() {
         let parsed = Cli::try_parse_from(line.split(' '));
         assert!(parsed.is_ok(), "{line}: {}", parsed.err().unwrap());
     }
+}
+
+#[test]
+fn who_wants_only_the_relay_cannot_also_go_direct() {
+    let line = "skymux connect --always-relay --direct-when-down";
+    assert!(Cli::try_parse_from(line.split(' ')).is_err());
 }
 
 #[test]

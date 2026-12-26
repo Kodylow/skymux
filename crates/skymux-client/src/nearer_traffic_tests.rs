@@ -249,14 +249,13 @@ async fn always_relay_never_even_looks_a_site_up() {
 /// the Wi-Fi's name server must not be able to draw sites away from the relay.
 #[tokio::test]
 async fn only_a_phone_asks_the_wifi_about_a_site_that_gave_no_answer() {
-    for (is_phone, lookups) in [(true, 1), (false, 0)] {
+    type Kind = fn(AppTraffic) -> AppTraffic;
+    let computers: [Kind; 2] = [AppTraffic::without_fallback, AppTraffic::only_when_down];
+    let phone: Kind = |t| t;
+    for (kind, lookups) in [(phone, 1), (computers[0], 0), (computers[1], 0)] {
+        let is_phone = lookups == 1;
         let world = World::new(Some("10.1.2.3"), Duration::ZERO, |t| {
-            let t = t.always_relay(true);
-            if is_phone {
-                t
-            } else {
-                t.without_fallback()
-            }
+            kind(t.always_relay(true))
         })
         .await;
         let (app, ours) = tokio::io::duplex(1024);

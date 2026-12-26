@@ -174,6 +174,10 @@ pub(crate) struct ConnectArgs {
     /// faster: they see this device's own address, and the Wi-Fi can see which sites you open
     #[arg(long, conflicts_with = "direct")]
     pub(crate) always_relay: bool,
+    /// Open sites directly while the relay can't be reached, instead of waiting for it. They then see
+    /// this device's own address
+    #[arg(long, conflicts_with_all = ["direct", "always_relay"])]
+    pub(crate) direct_when_down: bool,
     /// Address for the SOCKS5 proxy
     #[arg(long, default_value = "127.0.0.1:1080")]
     pub(crate) socks_listen: String,
