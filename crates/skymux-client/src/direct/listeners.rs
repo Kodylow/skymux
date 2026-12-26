@@ -27,7 +27,7 @@ impl Route for DirectAccelerator {
         local: S,
         early: Vec<u8>,
         conn: TcpStream,
-        _host: &str,
+        host: &str,
         port: u16,
     ) -> Result<()> {
         let (mut local_rd, mut local_wr) = local.into_halves();
@@ -45,7 +45,7 @@ impl Route for DirectAccelerator {
             async {
                 pump(site_rd, &mut local_wr, |n| {
                     if let Some(took) = first_answer.arrived() {
-                        self.learn_round_trip(took, generation);
+                        self.learn_round_trip(host, took, generation);
                     }
                     self.count_received(n);
                 })
@@ -142,11 +142,14 @@ impl FirstAnswer {
 
 impl DirectAccelerator {
     /// Ignores what was measured on a network that the device has left.
-    fn learn_round_trip(&self, took: Duration, generation: u64) {
+    pub(super) fn learn_round_trip(&self, host: &str, took: Duration, generation: u64) {
         let mut net = self.network();
         if net.generation == generation {
             net.answer_ewma = Some(smoothed(net.answer_ewma, took));
+            net.answers.add(host, took);
         }
+        drop(net);
+        self.judge_distance();
     }
 
     pub(crate) fn count_sent(&self, bytes: usize) {

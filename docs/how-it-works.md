@@ -73,6 +73,8 @@ SkyMux never adds a site to this list by itself. The Mac and iPhone apps have no
 
 Direct Mode uses no relay. It remembers site addresses and refreshes them in the background. If a connection takes too long to open, it starts another and uses the first to succeed. That helps when Wi-Fi drops packets. Another connection to a site you just used opens about one round trip sooner, but first visits are not faster when nothing is lost. It does not make downloads faster, cannot remove the satellite's delay and cannot rescue a page that stalls halfway. [Measured results](benchmarks.md#direct-mode).
 
+**On a high satellite, browsers go straight to the sites.** Chrome loads pages more gently on a slow network, but it judges the network by its own connections. Behind a proxy on this device it sees none, and fills the link with the page you are leaving. So Direct Mode has a second port, which only the automatic setup file (`/proxy.pac`) names. Once three sites have answered and none took less than 0.3 seconds, that port closes, and the file sends browsers directly. It opens again when you change network, which can take a minute while old connections end. Programs with a fixed proxy setting notice nothing. With `--fast-names` or the [Chrome extension](read-ahead.md), the port stays open.
+
 ## Every app on Android
 
 Apps that obey Android's proxy setting use the proxy above. SkyMux carries the rest by reading their packets from Android's VPN interface. Both follow the same rules, so a relay that goes away never leaves apps offline:

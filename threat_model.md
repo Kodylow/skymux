@@ -565,6 +565,15 @@ Calls over UDP are not counted, and each relay counts by itself.
 - Direct Mode never connects to this device. It does follow a site name to a private address on
   ports 80 and 443, because airline sign-in pages live there, so a website can point its own name
   at a web server on the local network.
+- Where the internet is far away, Direct Mode closes the port that the automatic setup file names, so
+  that browsers connect to sites themselves. It keeps the port meanwhile, so that no other program can
+  pose as the proxy, read addresses and change plain HTTP. On Linux it never lets go of it. On a Mac and
+  Windows it does so for an instant when it closes. If another program was quicker, the file names the
+  ordinary proxy, but a browser that already read it asks that program. After SkyMux stops, any program
+  can take the port, as with the other ports.
+- A browser that found no proxy goes direct for some minutes, also if SkyMux starts with a relay in
+  that time. With the Mac app or `--whole-mac` the setting changes, so browsers start afresh. Anyone who
+  typed in the file's address and needs to hide theirs restarts the browser.
 - `skymux fix` talks to the network as it is: it pings Cloudflare, Google and the router, moves test
   data to and from Cloudflare, and looks up 16 well-known websites and connects to them. Whoever
   runs the network can see that a check ran. When this device's own lookup is slow, Cloudflare is

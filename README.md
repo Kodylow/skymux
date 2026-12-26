@@ -27,7 +27,7 @@ These connections were played back. Nobody has measured SkyMux on a plane yet. S
 SkyMux works at three levels, and you choose how far to go:
 
 - **On** needs no server and no account. It remembers site addresses and retries connections that are slow to open.
-- **Boost** also sends your traffic through a relay on the ground, over several connections at once. Sites closer to you than the relay open directly, because that is faster. Use a pass, or [run your own relay](docs/self-hosting.md) for free.
+- **Boost** also sends your traffic through a relay on the ground, over several connections at once. On a computer, sites closer to you than the relay open directly, because that is faster. Use a pass, or [run your own relay](docs/self-hosting.md) for free.
 - **Express** is for one page at a time, when Boost is on and you want to read it soon. The relay loads the page on the ground and sends one small copy. It can read the pages you open this way and, on a computer, up to 12 that each of them links to, which it [loads while you read](docs/how-it-works.md#load-the-next-pages-while-you-read) unless you turn that off. It never gets your sign-ins.
 
 Sign in to the airline's Wi-Fi page before you turn SkyMux on.

@@ -11,6 +11,9 @@ use std::sync::Arc;
 pub struct Proxies {
     pub socks: SocketAddr,
     pub http: SocketAddr,
+    /// The HTTP proxy in the automatic setup file, for programs that can do without it. In Direct
+    /// Mode it closes where they are better off that way.
+    pub optional: SocketAddr,
 }
 
 #[derive(Clone)]
@@ -54,6 +57,21 @@ pub struct Diagnostics {
 }
 
 impl Mode {
+    /// The port that the proxy file names. Normally [`Proxies::optional`].
+    pub(crate) fn browsers_port(&self, proxies: &Proxies) -> u16 {
+        match self {
+            Self::Direct(accel) if accel.has_lost_port() => proxies.http.port(),
+            _ => proxies.optional.port(),
+        }
+    }
+
+    /// The SkyMux extension runs in a browser on this device.
+    pub(crate) fn extension_is_there(&self) {
+        if let Self::Direct(accel) = self {
+            accel.extension_is_there();
+        }
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::Relay(_) => "relay",

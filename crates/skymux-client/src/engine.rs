@@ -23,6 +23,7 @@ use anyhow::{anyhow, Context, Result};
 use skymux_core::{DeviceEvent, ExtraNetwork};
 use skymux_net::PerIpRateLimiter;
 use skymux_proto::packages::MAX_REPLY_BYTES;
+use std::future::Future;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -60,9 +61,17 @@ impl Engine {
         };
         let (socks, socks_addr) = bind(&cfg.socks_listen).await?;
         let (http, http_addr) = bind(&cfg.http_listen).await?;
+        let optional = match &control {
+            Some((_, control)) => bind_after(*control).await,
+            None => None,
+        };
         let proxies = Proxies {
             socks: socks_addr,
             http: http_addr,
+            optional: match (&mode, &optional) {
+                (Mode::Direct(_), Some((_, addr))) => *addr,
+                _ => http_addr,
+            },
         };
 
         info!(
@@ -128,15 +137,26 @@ impl Engine {
                 let share = shares_learning.subscribe();
                 servers.spawn(keep_improving(pool.clone(), cfg.learning, share));
                 spawn_socks(&mut servers, &without_fallback, socks, &slots);
-                if cfg.http_falls_back {
-                    spawn_http(&mut servers, &traffic, http, &slots, &pages);
+                let http_route = if cfg.http_falls_back {
+                    &traffic
                 } else {
-                    spawn_http(&mut servers, &without_fallback, http, &slots, &pages);
+                    &without_fallback
+                };
+                spawn_http(&mut servers, http_route, http, &slots, &pages);
+                // A browser may still go by the setup file from before a switch to the relay. If this
+                // port refused it, it would go around the relay.
+                if let Some((listener, _)) = optional {
+                    spawn_http(&mut servers, http_route, listener, &slots, &pages);
                 }
             }
             Mode::Direct(accel) => {
                 spawn_socks(&mut servers, accel, socks, &slots);
                 spawn_http(&mut servers, accel, http, &slots, &pages);
+                if let Some((listener, at)) = optional {
+                    let (route, slots, pages) = (accel.clone(), slots.clone(), pages.clone());
+                    let serve = move |listener| serve_http(listener, &route, &slots, &pages);
+                    servers.spawn(accel.clone().serve_while_near(listener, at, serve));
+                }
             }
         }
         if let Some((listener, _)) = control {
@@ -355,6 +375,14 @@ async fn bind(addr: &str) -> Result<(TcpListener, SocketAddr)> {
     Ok((listener, bound))
 }
 
+/// Listens on the port after `address`. A browser keeps the setup file for hours, so it must find the
+/// same port after a restart and in the other mode. If another program has it, the file names the
+/// ordinary proxy.
+async fn bind_after(address: SocketAddr) -> Option<(TcpListener, SocketAddr)> {
+    let next = SocketAddr::new(address.ip(), address.port().checked_add(1)?);
+    bind(&next.to_string()).await.ok()
+}
+
 fn spawn_socks<R: Route>(
     servers: &mut JoinSet<()>,
     route: &Arc<R>,
@@ -373,9 +401,17 @@ fn spawn_http<R: Route>(
     slots: &Arc<Semaphore>,
     pages: &LocalPages,
 ) {
+    servers.spawn(serve_http(listener, route, slots, pages));
+}
+
+fn serve_http<R: Route>(
+    listener: TcpListener,
+    route: &Arc<R>,
+    slots: &Arc<Semaphore>,
+    pages: &LocalPages,
+) -> impl Future<Output = ()> + Send + use<R> {
     let (slots, route) = (slots.clone(), route.clone());
     let pages = pages.clone();
     let handle = move |app, route| handle_http(app, route, pages.clone());
-    let http = Protocol::Http;
-    servers.spawn(accept_loop(listener, http, slots, route, handle));
+    accept_loop(listener, Protocol::Http, slots, route, handle)
 }

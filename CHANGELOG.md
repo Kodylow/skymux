@@ -178,6 +178,11 @@ downloads are not faster there.
 
 ### Faster
 
+- **Links on satellite Wi-Fi without a relay.** Behind any proxy on the same computer, Chrome takes a slow
+  network for a fast one and fills it. So on a high satellite, SkyMux without a relay now hands browsers
+  that use its automatic setup, as with the Mac app, straight to the sites. On recorded planes a clicked
+  link then showed its text as soon as without SkyMux. Before, it took 1.3 times as long on average.
+  Browsers with the SkyMux extension stay.
 - Downloads and small requests go on sooner after your connection was gone for a few seconds, as in a tunnel. In our
   tests, a download went on after 0.2 seconds instead of 0.7 on mobile data, and after 2.8 instead of 3.9
   on a high satellite. The connections were simulated.
