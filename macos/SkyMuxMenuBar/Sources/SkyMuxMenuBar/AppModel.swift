@@ -290,6 +290,8 @@ final class AppModel: ObservableObject {
         state = new
         announce(new.spoken)
         if isWorking { noteThatItWorks() }
+        // It may be the internet that is gone, and the last check can be a minute old.
+        if new == .boostAway { restartInternetCheck() }
         Task { await checkExpress() }
     }
 
@@ -784,7 +786,7 @@ extension AppModel {
         model.lookForSavedPages = { false }
         model.sharesLearning = false
         if state.isSwitchOn {
-            _ = model.session.turnOn(boost: boost != nil && state == .boost, now: Date())
+            _ = model.session.turnOn(boost: boost != nil && [.boost, .boostAway].contains(state), now: Date())
             if let status { _ = model.session.helperReported(status, now: Date()) }
         }
         return model

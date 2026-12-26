@@ -393,7 +393,7 @@ struct SettingsPage: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if model.boostServer != nil {
                         Toggle("Use Boost for nearby sites too", isOn: $model.alwaysRelay)
-                        Text("Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your Mac's internet address, and the \(wifi) can see which sites you open. Turn this on to send them through Boost. Applies the next time you turn SkyMux on.")
+                        Text("Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your Mac's internet address, and the \(wifi) can see which sites you open. Turn this on to send them through Boost. While the server can't be reached, every site opens directly. Applies the next time you turn SkyMux on.")
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }

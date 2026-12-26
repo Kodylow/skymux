@@ -50,6 +50,8 @@ pub struct AppTraffic {
     direct: Arc<DirectAccelerator>,
     relay_takes_any_port: bool,
     falls_back: bool,
+    /// Look a site up on the network after the relay got no answer from it, as it may be on board.
+    finds_on_board: bool,
     chosen: Arc<DirectSites>,
     relay_down: AtomicBool,
     /// Hosts found to be on board after the relay could not reach them.
@@ -75,6 +77,7 @@ impl AppTraffic {
             direct,
             relay_takes_any_port: false,
             falls_back: true,
+            finds_on_board: true,
             chosen: Arc::new(DirectSites::none()),
             relay_down: AtomicBool::new(false),
             learned: Mutex::default(),
@@ -85,6 +88,14 @@ impl AppTraffic {
 
     /// For a relay that allows every port. Only for tests, because relays don't say what they allow.
     pub fn relay_any_port(mut self) -> Self {
+        self.relay_takes_any_port = true;
+        self
+    }
+
+    /// Replaces the relay while it is down, and only then. For computers, where the network must not be
+    /// able to draw sites away from a relay that works.
+    pub fn only_when_down(mut self) -> Self {
+        self.finds_on_board = false;
         self.relay_takes_any_port = true;
         self
     }
@@ -102,10 +113,11 @@ impl AppTraffic {
         self
     }
 
-    /// Doesn't replace a relay that is down. For computers, where a proxy that quietly left the relay
-    /// out would show sites an address that the person may have meant to hide.
+    /// Doesn't replace a relay that is down. For computers whose owner didn't ask for that: a proxy that
+    /// quietly left the relay out would show sites an address that the person may have meant to hide.
     pub fn without_fallback(mut self) -> Self {
         self.falls_back = false;
+        self.finds_on_board = false;
         self.relay_takes_any_port = true;
         self
     }
@@ -399,7 +411,7 @@ impl AppTraffic {
             }
         };
         // It asks the Wi-Fi about the site. On a phone nothing else finds what is on board the plane.
-        if self.falls_back && !used.replied.load(Ordering::Relaxed) {
+        if self.finds_on_board && !used.replied.load(Ordering::Relaxed) {
             self.check_if_on_board(host).await;
         }
         result

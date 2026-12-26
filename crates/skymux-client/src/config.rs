@@ -19,6 +19,9 @@ pub struct ClientListenConfig {
     /// Let the HTTP proxy connect directly whenever the relay is down or doesn't carry the port.
     /// For phones, where the proxy serves every app and a dead relay would cut them all off.
     pub http_falls_back: bool,
+    /// Let both proxies connect directly while the relay is down, and only then. For computers. Sites
+    /// then see this device's own address.
+    pub direct_when_down: bool,
     /// Sites that someone chose to open without the relay, with their subdomains. They see this
     /// device's own address.
     pub direct_sites: Vec<String>,
@@ -51,6 +54,7 @@ impl Default for ClientListenConfig {
             http_listen: "127.0.0.1:8080".to_string(),
             control_listen: Some("127.0.0.1:19840".to_string()),
             http_falls_back: false,
+            direct_when_down: false,
             direct_sites: Vec::new(),
             always_relay: false,
             saved_pages: None,

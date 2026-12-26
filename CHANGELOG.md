@@ -324,6 +324,9 @@ downloads are not faster there.
 - **Sites you have open keep working when the relay goes down.** On Android they hung until the relay was
   back, for up to 15 minutes, while new sites opened directly. Now a page that waits 10 seconds for a
   relay that is gone is asked for again directly. Downloads still wait for the relay.
+- **The Mac app does the same,** where an open page hung for a minute, and says "On, without Boost"
+  meanwhile. Sites then see your Mac's own address. `skymux connect` still waits for the relay, unless
+  you start it with `--direct-when-down`.
 - A site whose first address is down opens through its next one.
 - On Android, SkyMux now notices at once when the phone moves between Wi-Fi and mobile data. While it was
   on, Android told it only about its own VPN, so it had to find out from connections that stopped working.
