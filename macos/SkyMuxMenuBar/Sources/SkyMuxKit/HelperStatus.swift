@@ -24,7 +24,8 @@ public struct HelperStatus: Decodable, Equatable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case liveConnections = "live_carriers"
+        // Not `live_carriers`: that counts connections to whatever stands in front of a server that is down.
+        case liveConnections = "healthy_carriers"
         case targetConnections = "target_carriers"
         case delayMs = "avg_rtt_ms"
         case backupFirst = "hedged_failovers"

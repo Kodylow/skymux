@@ -71,7 +71,7 @@ final class SetupTests: XCTestCase {
     }
 
     func testStatusDecodesWithAndWithoutBoostCounters() throws {
-        let direct = #"{"live_carriers":1,"target_carriers":1,"avg_rtt_ms":610.5,"hedged_failovers":2}"#
+        let direct = #"{"healthy_carriers":1,"target_carriers":1,"avg_rtt_ms":610.5,"hedged_failovers":2}"#
         XCTAssertEqual(
             try JSONDecoder().decode(HelperStatus.self, from: Data(direct.utf8)),
             HelperStatus(live: 1, target: 1, delayMs: 610.5, backupFirst: 2, replaced: 0)
@@ -80,7 +80,7 @@ final class SetupTests: XCTestCase {
 
     func testStatusReadsWhyTheServerRefused() throws {
         func isRefused(_ failure: String) throws -> Bool {
-            let json = #"{"live_carriers":0,"target_carriers":8,"last_failure":\#(failure)}"#
+            let json = #"{"live_carriers":3,"healthy_carriers":0,"target_carriers":8,"last_failure":\#(failure)}"#
             return try JSONDecoder().decode(HelperStatus.self, from: Data(json.utf8)).isRefused
         }
         XCTAssertTrue(try isRefused(#"{"reason":"pass_rejected","at_unix_ms":123}"#))
