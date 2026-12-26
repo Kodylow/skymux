@@ -83,7 +83,8 @@ impl AppTraffic {
         }
     }
 
-    /// For a relay that allows every port. Only for tests, because relays don't say what they allow.
+    /// Sends every port to the relay, also those it may refuse. For computers, where a port that went
+    /// directly would show sites this device's own address while the relay works.
     pub fn relay_any_port(mut self) -> Self {
         self.relay_takes_any_port = true;
         self
@@ -102,8 +103,8 @@ impl AppTraffic {
         self
     }
 
-    /// Doesn't replace a relay that is down. For computers, where a proxy that quietly left the relay
-    /// out would show sites an address that the person may have meant to hide.
+    /// Doesn't replace a relay that is down. For computers whose owner didn't ask for that: a proxy that
+    /// quietly left the relay out would show sites an address that the person may have meant to hide.
     pub fn without_fallback(mut self) -> Self {
         self.falls_back = false;
         self.relay_takes_any_port = true;

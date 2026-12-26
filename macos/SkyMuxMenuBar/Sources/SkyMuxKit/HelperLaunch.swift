@@ -64,7 +64,9 @@ public enum HelperLaunch {
         var mode = ["connect"]
         if let server {
             mode += ["--relay", server, "--carriers", "\(boostConnections)"]
-            if alwaysRelay { mode.append("--always-relay") }
+            // Without this, an open page hangs while the server is away. Whoever wants sites to see only
+            // the server's address turned that down.
+            mode.append(alwaysRelay ? "--always-relay" : "--direct-when-down")
         } else {
             mode.append(fastNames ? "--fast-names" : "--direct")
         }

@@ -69,6 +69,7 @@ public struct Session: Equatable, Sendable {
         case .running:
             // The helper runs without internet too, so it alone is no reason to say On.
             if !isOnline { return .connecting }
+            if boost, !usingProxy, status?.liveConnections == 0 { return .boostAway }
             if now.timeIntervalSince(lastWorked) > Self.reconnectingDelay { return .reconnecting }
             if boost { return .boost }
             return isSlow ? .slow : .on

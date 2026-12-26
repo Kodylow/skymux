@@ -14,6 +14,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<ClientLis
         control_listen: Some(args.control_listen.clone()),
         direct_sites: args.without_relay.clone(),
         always_relay: args.always_relay,
+        direct_when_down: args.direct_when_down,
         saved_pages: saved::pages(),
         learning: saved::learning(),
         packages: Some(Registries::new(
