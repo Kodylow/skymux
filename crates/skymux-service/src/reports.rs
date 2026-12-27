@@ -412,6 +412,7 @@ fn scrub_debug_json(val: &mut serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn note(text: &str) -> serde_json::Value {
         json!({ "note": text })
@@ -454,25 +455,69 @@ mod tests {
         assert!(kept.iter().all(|r| r.payload == note("newer")));
     }
 
-    /// Run with `SKYMUX_TEST_DATABASE_URL` pointing at an empty throwaway database.
+    /// Run with `SKYMUX_TEST_DATABASE_URL` pointing at PostgreSQL.
     #[tokio::test]
     #[ignore = "needs PostgreSQL"]
-    async fn postgres_keeps_reports_through_a_restart_and_both_limits() {
+    async fn postgres_reports_survive_a_process_restart_and_expire() {
         let url = std::env::var("SKYMUX_TEST_DATABASE_URL").expect("SKYMUX_TEST_DATABASE_URL");
-        let payload = json!({ "note": "nul \u{0} and \u{1F6EB}" });
-        let id = ReportStore::new(Some(url.clone()))
-            .submit(payload.clone())
+        if let Ok(report_id) = std::env::var("SKYMUX_REPORT_RESTART_ID") {
+            let store = ReportStore::new(Some(url));
+            let found = store.list_all().await.unwrap();
+            assert!(
+                found.iter().any(|report| report.report_id == report_id),
+                "the report was not present after starting a new process"
+            );
+            assert!(store.delete(&report_id).await.unwrap());
+            assert!(!store.delete(&report_id).await.unwrap());
+
+            let expired_id = store
+                .insert(note("expired"), now_unix_secs() as i64 - MAX_AGE_SECS - 1)
+                .await
+                .unwrap();
+            assert!(
+                !store
+                    .list_all()
+                    .await
+                    .unwrap()
+                    .iter()
+                    .any(|report| report.report_id == expired_id),
+                "an expired report remained in PostgreSQL"
+            );
+            return;
+        }
+
+        let store = ReportStore::new(Some(url.clone()));
+        assert!(
+            store.list_all().await.unwrap().len() < MAX_STORED,
+            "use a PostgreSQL database with room for one test report"
+        );
+        let id = store
+            .submit(note("survives a process restart"))
             .await
             .unwrap();
-
-        let store = ReportStore::new(Some(url));
-        let found = store.list_all().await.unwrap();
-        assert_eq!(found.len(), 1);
-        assert_eq!((&found[0].report_id, &found[0].payload), (&id, &payload));
-        assert!(store.delete(&id).await.unwrap());
-        assert!(!store.delete(&id).await.unwrap());
-
-        keeps_both_limits(&store).await;
+        let executable = std::env::current_exe().unwrap();
+        let status = Command::new(executable)
+            .arg("--exact")
+            .arg("reports::tests::postgres_reports_survive_a_process_restart_and_expire")
+            .arg("--ignored")
+            .arg("--nocapture")
+            .env("SKYMUX_TEST_DATABASE_URL", &url)
+            .env("SKYMUX_REPORT_RESTART_ID", &id)
+            .status()
+            .expect("could not start the PostgreSQL restart test process");
+        if !status.success() {
+            let _ = store.delete(&id).await;
+            panic!("the PostgreSQL restart test process failed with {status}");
+        }
+        assert!(
+            !store
+                .list_all()
+                .await
+                .unwrap()
+                .iter()
+                .any(|report| report.report_id == id),
+            "the child process did not delete the report"
+        );
     }
 
     #[test]

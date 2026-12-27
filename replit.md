@@ -21,7 +21,9 @@ To refund one, find the payment in Stripe by the buyer's email and refund the wh
 
 ### Read and delete problem reports
 
-Reports people send from the apps are stored in the project's PostgreSQL database, so add one in Replit before you publish. Without a database they are lost at every restart. They are deleted after 30 days, and only the 500 newest are kept.
+Replit provides a managed PostgreSQL database and supplies `DATABASE_URL` to the app automatically. Do not add or copy a database connection string into Secrets. The relay uses that database for reports and creates `public.problem_reports` when it first stores one. Without `DATABASE_URL`, reports stay in memory and are lost at every restart.
+
+Before the first publish, run the relay in the workspace and send one test report to its development URL. This creates the table in the development database; Replit applies the schema to the production database when you publish. The development report itself is not copied. Reports are deleted after 30 days, and only the 500 newest are kept.
 
 ```bash
 curl -H "Authorization: Bearer $SKYMUX_AUTH_TOKEN" https://your-app.replit.app/debug/reports
