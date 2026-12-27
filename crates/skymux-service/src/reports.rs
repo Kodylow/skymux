@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::{mpsc, Mutex, OnceCell};
 use tracing::{info, warn};
 
 const MAX_STORED: usize = 500;
@@ -25,14 +25,6 @@ const PURGE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const RATE_WINDOW: Duration = Duration::from_secs(60);
 const MAX_PER_IP_PER_WINDOW: usize = 12;
 const MAX_TRACKED_IPS: usize = 1024;
-
-const SCHEMA_SQL: &str = "
-    CREATE TABLE IF NOT EXISTS public.problem_reports (
-        seq BIGSERIAL PRIMARY KEY,
-        report_id TEXT NOT NULL UNIQUE,
-        received_at BIGINT NOT NULL,
-        payload TEXT NOT NULL
-    );";
 
 #[derive(Debug, Clone)]
 struct StoredReport {
@@ -146,6 +138,7 @@ impl Reports {
 struct PgReports {
     db: Database,
     schema: OnceCell<()>,
+    table: String,
 }
 
 enum Backend {
@@ -162,10 +155,15 @@ struct ReportStore {
 
 impl ReportStore {
     pub(crate) fn new(db_url: Option<String>) -> Self {
+        Self::new_with_table(db_url, "public.problem_reports".to_string())
+    }
+
+    fn new_with_table(db_url: Option<String>, table: String) -> Self {
         let backend = match db_url {
             Some(url) => Backend::Postgres(PgReports {
                 db: Database::new(url),
                 schema: OnceCell::new(),
+                table,
             }),
             None => Backend::Memory(Mutex::default()),
         };
@@ -199,11 +197,14 @@ impl ReportStore {
         match &self.backend {
             Backend::Postgres(pg) => {
                 with_timeout(async {
+                    let query = format!(
+                        "INSERT INTO {} (report_id, received_at, payload) VALUES ($1, $2, $3)",
+                        pg.table
+                    );
                     pg.client()
                         .await?
                         .execute(
-                            "INSERT INTO public.problem_reports (report_id, received_at, payload)
-                             VALUES ($1, $2, $3)",
+                            &query,
                             &[&report_id, &received_unix_secs, &payload.to_string()],
                         )
                         .await?;
@@ -230,15 +231,16 @@ impl ReportStore {
         match &self.backend {
             Backend::Postgres(pg) => {
                 with_timeout(async {
+                    let query = format!(
+                        "DELETE FROM {}
+                         WHERE received_at < $1 OR seq <= (
+                             SELECT seq FROM {}
+                             ORDER BY seq DESC OFFSET $2 LIMIT 1)",
+                        pg.table, pg.table
+                    );
                     pg.client()
                         .await?
-                        .execute(
-                            "DELETE FROM public.problem_reports
-                             WHERE received_at < $1 OR seq <= (
-                                 SELECT seq FROM public.problem_reports
-                                 ORDER BY seq DESC OFFSET $2 LIMIT 1)",
-                            &[&oldest, &(MAX_STORED as i64)],
-                        )
+                        .execute(&query, &[&oldest, &(MAX_STORED as i64)])
                         .await?;
                     Ok(())
                 })
@@ -255,6 +257,21 @@ impl ReportStore {
 
     /// Purges now and every hour, so old reports go even when no new ones arrive.
     pub(crate) fn spawn_purge(self: &Arc<Self>) {
+        drop(self.spawn_purge_task(None));
+    }
+
+    #[cfg(test)]
+    fn spawn_purge_observed(
+        self: &Arc<Self>,
+        completed: mpsc::UnboundedSender<()>,
+    ) -> tokio::task::JoinHandle<()> {
+        self.spawn_purge_task(Some(completed))
+    }
+
+    fn spawn_purge_task(
+        self: &Arc<Self>,
+        completed: Option<mpsc::UnboundedSender<()>>,
+    ) -> tokio::task::JoinHandle<()> {
         let store: Weak<Self> = Arc::downgrade(self);
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(PURGE_INTERVAL);
@@ -264,8 +281,11 @@ impl ReportStore {
                 if let Err(e) = store.purge().await {
                     warn!(error = %e, "could not delete old problem reports");
                 }
+                if let Some(completed) = &completed {
+                    let _ = completed.send(());
+                }
             }
-        });
+        })
     }
 
     /// The newest reports first, at most `limit`.
@@ -273,15 +293,11 @@ impl ReportStore {
         match &self.backend {
             Backend::Postgres(pg) => {
                 with_timeout(async {
-                    let rows = pg
-                        .client()
-                        .await?
-                        .query(
-                            "SELECT report_id, received_at, payload FROM public.problem_reports
-                             ORDER BY seq DESC LIMIT $1",
-                            &[&(limit as i64)],
-                        )
-                        .await?;
+                    let query = format!(
+                        "SELECT report_id, received_at, payload FROM {} ORDER BY seq DESC LIMIT $1",
+                        pg.table
+                    );
+                    let rows = pg.client().await?.query(&query, &[&(limit as i64)]).await?;
                     rows.iter()
                         .map(|row| {
                             Ok(StoredReport {
@@ -309,14 +325,8 @@ impl ReportStore {
         match &self.backend {
             Backend::Postgres(pg) => {
                 with_timeout(async {
-                    let deleted = pg
-                        .client()
-                        .await?
-                        .execute(
-                            "DELETE FROM public.problem_reports WHERE report_id = $1",
-                            &[&report_id],
-                        )
-                        .await?;
+                    let query = format!("DELETE FROM {} WHERE report_id = $1", pg.table);
+                    let deleted = pg.client().await?.execute(&query, &[&report_id]).await?;
                     Ok(deleted > 0)
                 })
                 .await
@@ -335,7 +345,18 @@ impl PgReports {
     async fn client(&self) -> Result<Arc<SharedClient>> {
         let client = self.db.shared().await?;
         self.schema
-            .get_or_try_init(|| async { client.batch_execute(SCHEMA_SQL).await })
+            .get_or_try_init(|| async {
+                let query = format!(
+                    "CREATE TABLE IF NOT EXISTS {} (
+                        seq BIGSERIAL PRIMARY KEY,
+                        report_id TEXT NOT NULL UNIQUE,
+                        received_at BIGINT NOT NULL,
+                        payload TEXT NOT NULL
+                    )",
+                    self.table
+                );
+                client.batch_execute(&query).await
+            })
             .await?;
         Ok(client)
     }
@@ -413,6 +434,9 @@ fn scrub_debug_json(val: &mut serde_json::Value) {
 mod tests {
     use super::*;
     use std::process::Command;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    static NEXT_TEST_TABLE: AtomicU32 = AtomicU32::new(0);
 
     fn note(text: &str) -> serde_json::Value {
         json!({ "note": text })
@@ -518,6 +542,95 @@ mod tests {
                 .any(|report| report.report_id == id),
             "the child process did not delete the report"
         );
+    }
+
+    /// Run with `SKYMUX_TEST_DATABASE_URL` pointing at PostgreSQL.
+    #[tokio::test]
+    #[ignore = "needs PostgreSQL: set SKYMUX_TEST_DATABASE_URL and run with --ignored"]
+    async fn postgres_idle_purge_expires_only_its_fixture() -> Result<()> {
+        let url = std::env::var("SKYMUX_TEST_DATABASE_URL")
+            .expect("SKYMUX_TEST_DATABASE_URL must point at PostgreSQL");
+        let table = format!(
+            "public.problem_reports_idle_{}_{}",
+            std::process::id(),
+            NEXT_TEST_TABLE.fetch_add(1, Ordering::Relaxed)
+        );
+        let store = Arc::new(ReportStore::new_with_table(Some(url), table.clone()));
+        store.list_all().await?;
+
+        let (completed, mut purges) = mpsc::unbounded_channel();
+        let purge_task = store.spawn_purge_observed(completed);
+        purges
+            .recv()
+            .await
+            .ok_or_else(|| anyhow!("the initial report purge stopped"))?;
+
+        let expired_at = now_unix_secs() as i64 - MAX_AGE_SECS - 1;
+        let fresh_at = now_unix_secs() as i64;
+        let pg = match &store.backend {
+            Backend::Postgres(pg) => pg,
+            Backend::Memory(_) => unreachable!("the test configured PostgreSQL"),
+        };
+        let client = pg.client().await?;
+        let seed = format!(
+            "INSERT INTO {} (report_id, received_at, payload) VALUES ($1, $2, $3)",
+            table
+        );
+        client
+            .execute(
+                &seed,
+                &[
+                    &"fixture-expired",
+                    &expired_at,
+                    &note("expired").to_string(),
+                ],
+            )
+            .await?;
+        client
+            .execute(
+                &seed,
+                &[&"fixture-fresh", &fresh_at, &note("fresh").to_string()],
+            )
+            .await?;
+
+        let result = async {
+            let seeded = store.list_all().await?;
+            anyhow::ensure!(seeded.len() == 2, "the isolated fixture was not seeded");
+
+            tokio::time::pause();
+            tokio::time::advance(PURGE_INTERVAL).await;
+            tokio::time::resume();
+
+            purges
+                .recv()
+                .await
+                .ok_or_else(|| anyhow!("the scheduled report purge stopped"))?;
+            let after_purge = store.list_all().await?;
+            Ok::<_, anyhow::Error>((
+                after_purge
+                    .iter()
+                    .any(|report| report.report_id == "fixture-expired"),
+                after_purge
+                    .iter()
+                    .any(|report| report.report_id == "fixture-fresh"),
+            ))
+        }
+        .await;
+
+        let cleanup = pg
+            .client()
+            .await?
+            .batch_execute(&format!("DROP TABLE IF EXISTS {}", table))
+            .await;
+        purge_task.abort();
+        cleanup?;
+        let (expired_remains, fresh_remains) = result?;
+        assert!(!expired_remains, "the idle purge kept an expired report");
+        assert!(
+            fresh_remains,
+            "the idle purge removed an unrelated fresh report"
+        );
+        Ok(())
     }
 
     #[test]
