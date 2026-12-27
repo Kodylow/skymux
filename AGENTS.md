@@ -55,8 +55,8 @@ Also:
   dependencies.
 - `cargo build --profile quick-release` is for iterating on optimized code. Take benchmark numbers
   from `--release` only. `--profile dist` makes the smaller binary that people download.
-- `rust-toolchain.toml` pins the Rust version. Replit uses an older one, set in
-  `scripts/replit-env.sh`, so code has to build on both.
+- `rust-toolchain.toml` pins the Rust version for local work, CI, Nix and Replit.
+  `scripts/replit-env.sh` bootstraps that same version in Replit.
 - Use `cargo gc` in place of `cargo` when it is installed, to keep `target/` small. Read the
   `cargo-gc` skill before you install it.
 - `nix develop` gives you the tools. Keep `nix build` and `nix flake check` for release checks.

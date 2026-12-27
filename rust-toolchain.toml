@@ -1,4 +1,4 @@
-# The one Rust version for local work, CI and Nix. Replit is the exception: see scripts/replit-env.sh.
+# The one Rust version for local work, CI, Nix and Replit.
 [toolchain]
 channel = "1.97.0"
 profile = "minimal"

@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Source this file from anywhere in the repository to put the Replit-compatible
-# Rust 1.89.0 toolchain and cargo-gc on PATH. On a fresh Replit fork/import
+# Source this file from anywhere in the repository to put the Rust 1.97.0
+# toolchain and cargo-gc on PATH. On a fresh Replit fork/import
 # where .cache/ is empty, this bootstraps both tools automatically.
 
 _skymux_env_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 _skymux_repo_root="$(cd "$_skymux_env_dir/.." && pwd)"
-_skymux_toolchain="1.89.0"
+_skymux_toolchain="1.97.0"
+
+# The Replit loader's default static-TLS reserve is too small for rustc 1.97.
+export GLIBC_TUNABLES="glibc.rtld.optional_static_tls=131072"
 
 # Releases of cargo-gc up to v0.2 can delete folders outside target/ through a symlink. The revision
 # is part of the install path, so changing it here replaces the old copy.
@@ -33,6 +36,12 @@ if command -v rustup >/dev/null 2>&1; then
   }
   export PATH="${_skymux_cargo%/*}:$PATH"
   unset _skymux_cargo
+
+  if ! rustc --version >/dev/null 2>&1; then
+    echo "Rust $_skymux_toolchain is installed but its compiler cannot run." >&2
+    unset _skymux_env_dir _skymux_repo_root _skymux_toolchain _skymux_gc_rev _skymux_gc_root
+    return 1
+  fi
 
   if [ ! -x "$_skymux_gc_root/bin/cargo-gc" ]; then
     echo "Bootstrapping cargo-gc into $_skymux_gc_root..." >&2
