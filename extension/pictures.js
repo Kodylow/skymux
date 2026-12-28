@@ -73,20 +73,14 @@
   }
   setTimeout(firstScreen, 100);
 
-  /**
-   * Pictures from style sheets. The browser remembers the empty one while a rule names it, and Chromium 158
-   * until the page has been drawn without it, so the rules do without for a frame.
-   */
+  /** Pictures from style sheets. The browser remembers the empty one until the rule is read again. */
   function backgroundsAgain() {
-    const back = [];
     const reread = (rules) => {
       for (const rule of rules) {
-        const { style } = rule;
-        const names = style && !(rule instanceof CSSFontFaceRule) ? [...style].filter((name) => /url\((?!"?data:)/.test(style.getPropertyValue(name))) : [];
-        for (const name of names) {
-          const value = [name, style.getPropertyValue(name), style.getPropertyPriority(name)];
-          style.setProperty(name, name.startsWith("--") ? " " : "none", value[2]);
-          back.push(() => style.setProperty(...value));
+        if (rule.style && /url\((?!"?data:)/.test(rule.style.cssText)) {
+          const text = rule.style.cssText;
+          rule.style.cssText = "";
+          rule.style.cssText = text;
         }
         if (rule.styleSheet) rereadSheet(rule.styleSheet);
         else if (rule.cssRules?.length) reread(rule.cssRules);
@@ -109,10 +103,6 @@
     };
     for (const sheet of [...document.styleSheets]) rereadSheet(sheet);
     for (const part of document.querySelectorAll("[style*='url(']")) reread([part]);
-    // Not after two frames alone: a tab in the background draws none.
-    const restore = () => back.splice(0).forEach((put) => put());
-    requestAnimationFrame(() => requestAnimationFrame(restore));
-    setTimeout(restore, 200);
   }
 
   const everythingEmpty = () => [...everyPicture()].filter(isEmpty).forEach(again);
