@@ -11,7 +11,7 @@ out="$(realpath -m "${1:-target/skymux-read-ahead-v$version.zip}")"
 folder="$(mktemp -d)"
 trap 'rm -rf "$folder"' EXIT
 
-cp -R extension/*.js extension/popup.html extension/popup.css extension/icons LICENSE "$folder"
+cp -R extension/*.js extension/*.html extension/*.css extension/icons LICENSE "$folder"
 sed "s/\"version\": \"[^\"]*\"/\"version\": \"$version\"/" extension/manifest.json >"$folder/manifest.json"
 grep -q "\"version\": \"$version\"" "$folder/manifest.json"
 

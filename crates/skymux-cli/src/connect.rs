@@ -10,7 +10,7 @@ use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::doctor::PUBLIC_NAME_SERVER;
-use skymux_client::{ClientListenConfig, Engine};
+use skymux_client::{ClientListenConfig, Engine, Trouble};
 use skymux_core::{CarrierPool, ConnectFailureReason, ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, raise_open_file_limit, DeviceNetwork};
 use std::convert::Infallible;
@@ -60,6 +60,9 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                 });
                 let mut engine = Engine::start(accel, listen).await?;
                 engine.watch_device();
+                if is_quiet() {
+                    engine.follow_trouble(say_trouble);
+                }
                 tokio::select! {
                     err = engine.stopped() => Err(err),
                     never = announce_direct(&args) => match never {},
@@ -81,6 +84,9 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                 )?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
                 engine.watch_device();
+                if is_quiet() {
+                    engine.follow_trouble(say_trouble);
+                }
                 engine.follow_sharing(saved::shares);
                 use_extra_network(&args, &pool).await;
                 let announce = async {
@@ -258,6 +264,9 @@ async fn run_token_relay(
     ))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
     engine.watch_device();
+    if is_quiet() {
+        engine.follow_trouble(say_trouble);
+    }
     engine.follow_sharing(saved::shares);
     use_extra_network(args, &pool).await;
     tokio::select! {
@@ -334,7 +343,32 @@ async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infall
     }
     let whole_mac = turn_on_whole_mac(args);
     print_usage(args, whole_mac.is_some());
+    if is_quiet() {
+        std::future::pending().await
+    }
     report_outages(pool, at).await
+}
+
+/// Prototype, with `SKYMUX_PROTOTYPE=quiet`: says only whose fault it is when nothing loads, and when
+/// that is over.
+fn is_quiet() -> bool {
+    std::env::var("SKYMUX_PROTOTYPE").is_ok_and(|name| name == "quiet")
+}
+
+fn say_trouble(now: Trouble) {
+    println!(
+        "{}",
+        match now {
+            Trouble::None | Trouble::Checking => "Working again.",
+            Trouble::NoNetwork => "This computer isn't on any network.",
+            Trouble::NoInternet =>
+                "This Wi-Fi has no internet right now. It isn't this computer or SkyMux.",
+            Trouble::SignIn =>
+                "This Wi-Fi wants you to sign in: http://connectivitycheck.gstatic.com/generate_204",
+            Trouble::Server => "The SkyMux server doesn't answer. The internet works without it.",
+            Trouble::Unsure => "Something is wrong, and it isn't clear what. Try: skymux fix",
+        }
+    );
 }
 
 /// Says when the relay stops answering, and when it is back.

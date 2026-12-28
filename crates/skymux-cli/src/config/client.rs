@@ -23,6 +23,7 @@ pub(crate) fn build_client_listen_config(args: &ConnectArgs) -> Result<ClientLis
                 .map(read_roots)
                 .transpose()?,
         )),
+        check_roots: args.check_ca_cert.as_deref().map(read_roots).transpose()?,
         ..ClientListenConfig::default()
     })
 }

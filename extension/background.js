@@ -7,6 +7,7 @@
 // five switches and today's totals.
 
 import { finishDownloads } from "./downloads.js";
+import { explainFailures } from "./faults.js";
 import { holdPictures } from "./hold.js";
 
 // Saying who asks keeps browsers on SkyMux without a relay, where they would leave it on far links.
@@ -380,5 +381,6 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   }
 });
 
+explainFailures(async () => (await settings()).prototype?.trouble);
 holdPictures((site) => picturesWait !== null && !picturesWait.offSites.includes(site));
 finishDownloads(async () => (await received()) !== null);

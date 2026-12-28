@@ -1,6 +1,7 @@
 use crate::learning::LearningConfig;
 use crate::packages::Registries;
 use crate::saved::SavedPages;
+use rustls::RootCertStore;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -34,6 +35,8 @@ pub struct ClientListenConfig {
     pub learning: LearningConfig,
     /// What answers npm and pip for `skymux run`, if this program offers that.
     pub packages: Option<Registries>,
+    /// Extra authorities to trust when looking whether the internet works. Only for tests.
+    pub check_roots: Option<RootCertStore>,
     /// How many files this program may open, if it runs nothing but SkyMux. Sets how many app
     /// connections it takes at once. `None` inside someone's app, which needs files of its own.
     pub open_files: Option<u64>,
@@ -60,6 +63,7 @@ impl Default for ClientListenConfig {
             saved_pages: None,
             learning: LearningConfig::default(),
             packages: None,
+            check_roots: None,
             open_files: None,
             control_max_concurrent_connections: DEFAULT_CONTROL_MAX_CONCURRENT_CONNS,
             control_rate_limit_max_requests: DEFAULT_CONTROL_RATE_LIMIT_MAX_REQUESTS,

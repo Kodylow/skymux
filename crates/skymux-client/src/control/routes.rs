@@ -173,11 +173,19 @@ where
             if raw_target.ends_with("?from=extension") {
                 state.mode.extension_is_there();
             }
+            let status = state.mode.status().await;
             let resp = StatusResponse {
-                status: state.mode.status().await,
+                trouble: state.lookout.glance(&status),
+                status,
                 http_port: state.proxies.http.port(),
             };
             let body = serde_json::to_string_pretty(&resp)?;
+            write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
+        }
+        // Answers once it is known, which takes up to nine seconds.
+        "/trouble" => {
+            let trouble = state.lookout.explain().await;
+            let body = serde_json::json!({ "trouble": trouble }).to_string();
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
         "/metrics" => {

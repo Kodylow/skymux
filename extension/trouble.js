@@ -1,0 +1,65 @@
+// The page shown instead of one that didn't open. Keeps looking, and corrects itself when the cause changes.
+import { findTrouble } from "./faults.js";
+
+const LOOK_AGAIN_MS = 2000;
+// Goes around SkyMux, and a network that wants a sign-in answers it with its own page.
+const SIGN_IN_PAGE = "http://connectivitycheck.gstatic.com/generate_204";
+
+const about = new URLSearchParams(location.hash.slice(1));
+const url = about.get("url");
+const returns = about.has("returns");
+const site = new URL(url).host.replace(/^www\./, "");
+const $ = (id) => document.getElementById(id);
+const back = `Your page opens by itself when it's back.`;
+
+/** Cause, what happens next, and the one thing to do. */
+const WORDS = {
+  no_network: ["This computer isn't on any network", returns ? `Connect it to the Wi-Fi. ${back}` : "Connect it to the Wi-Fi."],
+  no_internet: ["This Wi-Fi has no internet right now", `It isn't ${site} or SkyMux.${returns ? ` ${back}` : ""}`],
+  sign_in: ["This Wi-Fi wants you to sign in", returns ? "Your page opens by itself once you have." : "", "Open the sign-in page", SIGN_IN_PAGE],
+  server: ["The SkyMux server doesn't answer", "The internet works without it. Turn SkyMux off to go on now."],
+  none: [`${site} doesn't answer`, "The internet and SkyMux work with other sites."],
+  unsure: ["Something is wrong, and it isn't clear what", "Parts of the internet answer, others don't."],
+};
+
+async function open() {
+  await chrome.runtime.sendMessage({ asksAgain: true }).catch(() => {});
+  location.replace(url);
+}
+
+let shown = null;
+function show(trouble) {
+  if (trouble === shown || !WORDS[trouble]) return;
+  shown = trouble;
+  const [cause, next, act = "Try again", to = url] = WORDS[trouble];
+  document.title = cause;
+  // Unchanged words are left alone, so that a screen reader says them once.
+  $("cause").textContent = cause;
+  $("next").textContent = next;
+  $("act").textContent = act;
+  $("act").href = to;
+  $("act").target = to === url ? "" : "_blank";
+  // While the page opens by itself, the button would only promise what already happens.
+  $("act").hidden = returns && (trouble === "no_internet" || trouble === "no_network");
+}
+
+$("page").textContent = url;
+$("act").addEventListener("click", (event) => {
+  if ($("act").target) return;
+  event.preventDefault();
+  open();
+});
+
+const first = about.get("trouble");
+show(first);
+if (returns && first !== "none") {
+  while (true) {
+    const trouble = await findTrouble();
+    if (trouble === "none") {
+      await open();
+      break;
+    }
+    if (trouble) show(trouble);
+    await new Promise((done) => setTimeout(done, trouble ? LOOK_AGAIN_MS : 2 * LOOK_AGAIN_MS));
+  }
+}

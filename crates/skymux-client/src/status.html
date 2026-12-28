@@ -12,12 +12,25 @@ a { color: inherit; }
 </style>
 <h1 id="state" role="status">Checking…</h1>
 <p id="detail"></p>
+<p id="sign-in" hidden><a href="http://connectivitycheck.gstatic.com/generate_204">Open the sign-in page</a></p>
 <p id="express" hidden><a>Open a page in Express</a></p>
 <script>
 const $ = (id) => document.getElementById(id);
 // Leaves unchanged words alone, so screen readers don't repeat them every few seconds.
 const say = (id, words) => { if ($(id).textContent !== words) $(id).textContent = words; };
+// Prototype, at /?prototype=quiet: says nothing about itself until something is wrong, and then whose fault it is.
+const isQuiet = new URLSearchParams(location.search).get("prototype") === "quiet";
+const TROUBLE = {
+  none: ["On", ""],
+  checking: ["No answer yet", "Finding out why."],
+  no_network: ["This computer isn't on any network", "Connect it to the Wi-Fi."],
+  no_internet: ["This Wi-Fi has no internet right now", "It isn't this computer, the site or SkyMux. Pages load again when the Wi-Fi does."],
+  sign_in: ["This Wi-Fi wants you to sign in", ""],
+  server: ["The SkyMux server doesn't answer", "The internet works without it. To go on now, run skymux connect --direct."],
+  unsure: ["Something is wrong, and it isn't clear what", "Parts of the internet answer. For a longer check, run skymux fix."],
+};
 async function show() {
+  if (isQuiet && document.hidden) return;
   let state = "SkyMux is off", detail = "Start it again with skymux connect.", express = false;
   try {
     const reply = await fetch("/status", { signal: AbortSignal.timeout(5000) });
@@ -29,12 +42,19 @@ async function show() {
       ? `Your server answers in ${Math.round(now.avg_rtt_ms)} ms.`
       : "Your server doesn't answer. SkyMux keeps trying.";
     express = isOn && now.mode === "relay";
+    if (isQuiet) {
+      if (now.trouble === "checking" && $("state").textContent === "Checking…") return;
+      [state, detail] = TROUBLE[now.trouble];
+      express = now.trouble === "none" && now.mode === "relay";
+    }
+    $("sign-in").hidden = !isQuiet || now.trouble !== "sign_in";
     $("express").firstChild.href = `http://127.0.0.1:${now.http_port}/`;
-  } catch {}
+  } catch { $("sign-in").hidden = true; }
   say("state", state);
   say("detail", detail);
   $("express").hidden = !express;
 }
 show();
-setInterval(show, 3000);
+setInterval(show, isQuiet ? 1000 : 3000);
+if (isQuiet) document.addEventListener("visibilitychange", show);
 </script>
