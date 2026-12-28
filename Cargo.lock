@@ -1769,7 +1769,7 @@ checksum = "33f4fe9184a62d842c9ef383018f3306d8ba224fd9d836f56d7288308847c256"
 
 [[package]]
 name = "skymux"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1798,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-client"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1827,7 +1827,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-core"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-eval"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1873,7 +1873,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-ffi"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "rustls",
@@ -1889,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-home"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1900,7 +1900,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-net"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-proto"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1936,7 +1936,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-relay"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1973,7 +1973,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-service"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -1997,7 +1997,7 @@ dependencies = [
 
 [[package]]
 name = "skymux-tun"
-version = "0.9.0"
+version = "0.10.0"
 dependencies = [
  "anyhow",
  "libc",
