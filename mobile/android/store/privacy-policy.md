@@ -27,6 +27,8 @@ SkyMux helps apps cope with slow Wi-Fi, mainly on planes. It has no ads, no anal
 
 **When the Android app is open and Boost is chosen but SkyMux is off.** The app connects to the relay so that turning SkyMux on takes no time. The relay sees your IP address, and nothing your apps do goes through it. This ends when you leave the app, or after two minutes. It never happens before you have accepted the VPN notice.
 
+**When nothing loads on your computer, or you look at SkyMux's status page.** SkyMux connects to Cloudflare, Google and Apple to find out whether the Wi-Fi, SkyMux or neither is at fault. Each of them sees your IP address. If all your traffic has to go through the relay, only the relay is used for this.
+
 **When the Android app is open and SkyMux is on without Boost.** About twice a minute, SkyMux loads an empty page from Google to check that pages load. Google sees your IP address.
 
 **When you use the browser in the Android app.** The sites you open see what any browser shows them, including cookies while the browser is open. Words you type that aren't an address go to DuckDuckGo as a search. While you read, the browser may load the next page of the same site before you tap it, so that site sees a visit you didn't make. You can turn this off in the browser's menu. Android System WebView may check addresses with Google Safe Browsing. If you have SkyMux load a page or search later because you were offline, the relay loads it in the same way as an Express page, without your cookies, and can read it. We receive none of the rest, apart from what a relay handles when Boost is on.

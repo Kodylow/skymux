@@ -213,6 +213,8 @@ class MainActivity : Page() {
 
     private fun setBoost(on: Boolean) {
         store.setMode(if (on) CredentialStore.MODE_RELAY else CredentialStore.MODE_DIRECT)
+        // Whoever turns Boost off doesn't want its server to see them any longer.
+        if (!on) EarlyStart.stop()
         if (VpnState.isOn) turnOn() else refresh()
     }
 
