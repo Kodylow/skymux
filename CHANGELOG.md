@@ -5,17 +5,29 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
-## [0.10.0] - 2026-12-28
+## [0.10.1] - 2026-12-28
 
-Shorter, calmer screens in every app. Devices with 0.9.0 keep working with a 0.10.0 server, and the
-other way round, so you can update them one at a time.
+Shorter, calmer screens in every app, and SkyMux says what is wrong when nothing loads. Devices with
+0.9.0 keep working with a 0.10.1 server, and the other way round, so you can update them one at a time.
+Version 0.10.0 was finished but never published.
 
 ### Changed
 
+- **SkyMux says whose fault it is.** When nothing loads on a computer, the status page and
+  `skymux connect` name the Wi-Fi, a missing sign-in or the SkyMux server. "On" now means that an answer
+  came a moment ago. To find out, SkyMux asks Cloudflare, Google and Apple, or only the relay with
+  `--always-relay`.
+- **Your place stays put.** With words first, the full page takes over with the line you are reading
+  where it was. It waits until that part of the page is there, which was 0.7 seconds later in a simulation.
+- **The switch on Android is quieter and quicker.** It no longer pulses or fades, says "On" as soon as an
+  answer is in, and ignores a second tap by a finger that bounces. The notification says only what is
+  wrong.
+- **Turning on Boost on Android no longer starts from nothing.** While the app is open, it connects to
+  your server already. That ends when you leave the app or turn Boost off, or after two minutes.
 - **Buttons answer your touch.** On the website, Express pages, Android, iPhone, the Mac and in the
   browser extension, a button gives a little while you press it. If your device is set to reduce
   motion, the website, iPhone, Mac and extension dim it instead.
-- On iPhone and Android, buttons and messages ease in when SkyMux changes state, instead of jumping.
+- On iPhone, buttons and messages ease in when SkyMux changes state, instead of jumping.
 - **Screens say less.** The apps and the extension show what you need to decide, and keep the rest one
   tap away: an info button in Settings, "Show the numbers" after a check on Android, and "More options"
   in the extension's menu.
@@ -631,7 +643,7 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
-[0.10.0]: https://github.com/Kodylow/skymux/compare/v0.9.0...v0.10.0
+[0.10.1]: https://github.com/Kodylow/skymux/compare/v0.9.0...v0.10.1
 [0.9.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.9.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7

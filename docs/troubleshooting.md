@@ -49,7 +49,7 @@ In a terminal, `skymux connect` stops and says so if the relay refuses the token
 
 SkyMux helps apps that use the system proxy, which includes browsers. Voice and video calls, games and other UDP traffic go around it, except [on Android](calls.md). On a fast connection you may see no difference.
 
-To check, open the status page at <http://127.0.0.1:19840> on the computer that runs `skymux connect`.
+To check, open the status page at <http://127.0.0.1:19840> on the computer that runs `skymux connect`. When nothing loads, it says whether the Wi-Fi or SkyMux is the cause.
 
 ## Report a problem
 

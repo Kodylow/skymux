@@ -9,18 +9,18 @@ import dev.skymux.engine.VpnState
 /** Everything the main screen can say. The words and order are shared by every SkyMux app. */
 internal enum class HomeState(
     val title: Int,
-    val text: Int,
+    /** 0 where the title says it all. */
+    val text: Int = 0,
     val action: Int = 0,
     val secondAction: Int = 0,
     val icon: Int = 0,
     val failed: Boolean = false,
-    val moving: Boolean = false,
 ) {
     PERMISSION(
         R.string.state_permission, R.string.state_permission_text,
         action = R.string.state_permission_action, icon = R.drawable.ic_alert,
     ),
-    OFF(R.string.state_off, R.string.state_off_text),
+    OFF(R.string.state_off),
     TAKEN_OVER(
         R.string.state_taken_over, R.string.state_taken_over_text,
         action = R.string.state_taken_over_action, icon = R.drawable.ic_alert,
@@ -47,17 +47,17 @@ internal enum class HomeState(
         action = R.string.state_refused_action, secondAction = R.string.continue_without_boost,
         icon = R.drawable.ic_alert, failed = true,
     ),
-    CONNECTING(R.string.state_connecting, R.string.state_connecting_text, moving = true),
+    CONNECTING(R.string.state_connecting),
     RECONNECTING(
         R.string.state_reconnecting, R.string.state_reconnecting_text,
-        icon = R.drawable.ic_wifi_alert, moving = true,
+        icon = R.drawable.ic_wifi_alert,
     ),
     SLOW(
         R.string.state_slow, R.string.state_slow_text,
         action = R.string.state_slow_action, icon = R.drawable.ic_wifi_alert,
     ),
-    ON(R.string.state_on, R.string.state_on_text),
-    BOOST(R.string.state_boost, R.string.state_boost_text),
+    ON(R.string.state_on),
+    BOOST(R.string.state_boost),
 
     /** The Boost server can't be reached, so the engine connects apps directly until it can. */
     WITHOUT_BOOST(

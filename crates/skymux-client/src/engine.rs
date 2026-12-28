@@ -18,7 +18,9 @@ use crate::proxy::express::{
 use crate::proxy::http::handle_http;
 use crate::proxy::socks5::handle_socks5;
 use crate::proxy::{accept_loop, dialer, most_connections, Protocol, Route};
+use crate::recorder::targets::full_handshake_config;
 use crate::saved::{PageKind, SavedPages};
+use crate::trouble::{self, Lookout, Trouble};
 use anyhow::{anyhow, Context, Result};
 use skymux_core::{DeviceEvent, ExtraNetwork};
 use skymux_net::PerIpRateLimiter;
@@ -45,6 +47,7 @@ pub struct Engine {
     pages: LocalPages,
     is_metered: watch::Sender<Option<bool>>,
     shares_learning: watch::Sender<bool>,
+    lookout: Arc<Lookout>,
     servers: JoinSet<()>,
 }
 
@@ -165,8 +168,14 @@ impl Engine {
                 }
             }
         }
+        let mut targets = trouble::targets();
+        if let Some(roots) = cfg.check_roots {
+            targets.tls = Arc::new(full_handshake_config(roots));
+        }
+        let lookout = Lookout::new(mode.clone(), proxies.http, !cfg.always_relay, targets);
         if let Some((listener, _)) = control {
             let state = Arc::new(ControlServerState {
+                lookout: lookout.clone(),
                 mode: mode.clone(),
                 proxies: proxies.clone(),
                 rate_limiter: PerIpRateLimiter::with_default_cap(
@@ -190,6 +199,7 @@ impl Engine {
             pages,
             is_metered,
             shares_learning,
+            lookout,
             servers,
         })
     }
@@ -212,6 +222,12 @@ impl Engine {
 
     pub async fn status(&self) -> Status {
         self.mode.status().await
+    }
+
+    /// Call `on_change` with whose fault it is when nothing loads, and with [`Trouble::None`] when that
+    /// is over.
+    pub fn follow_trouble(&mut self, on_change: impl Fn(Trouble) + Send + Sync + 'static) {
+        self.servers.spawn(self.lookout.clone().follow(on_change));
     }
 
     pub async fn diagnostics(&self) -> Diagnostics {

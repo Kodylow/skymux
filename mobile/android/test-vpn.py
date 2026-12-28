@@ -110,8 +110,8 @@ class Reply:
         return self.text[:200] or "no answer"
 
 
-def load(url=PAGE, proxy=False, seconds=15):
-    how = "proxy" if proxy else ""
+def load(url=PAGE, proxy=False, seconds=15, paced=False):
+    how = " ".join(word for word, wanted in (("proxy", proxy), ("paced", paced)) if wanted)
     run = f"CLASSPATH={HELPERS} app_process / OtherApp"
     return Reply(shell(f"{run} '{url}' {seconds} {how} 2>&1 | tail -1", timeout=seconds * 4 + 30))
 
@@ -309,8 +309,8 @@ def moving_between_networks_interrupts_nothing(_):
     before = moves()
     try:
         with ThreadPoolExecutor(1) as pool:
-            # Cloudflare refuses 100 MB.
-            going = pool.submit(load, "https://speed.cloudflare.com/__down?bytes=50000000", seconds=60)
+            # Cloudflare refuses 100 MB. Without a pace, a fast machine is done before the move.
+            going = pool.submit(load, "https://speed.cloudflare.com/__down?bytes=50000000", seconds=60, paced=True)
             time.sleep(1.5)
             assert not going.done(), f"over before the move: {going.result()}"
             shell("svc wifi disable")

@@ -19,6 +19,8 @@
     h1 { font-size: 1.6em; line-height: 1.2; }
     h2, h3 { font-size: 1.15em; line-height: 1.3; }
     @media (prefers-color-scheme: dark) { main { background: #090d16; color: #f8fafc; } }`;
+  const READING_SPEED = 20; // Characters a second, about 240 words a minute.
+  const KEEP_LINE_MS = 3000; // Pictures and late styles push text around for this long after the swap.
   const started = performance.now();
 
   let over = false;
@@ -28,6 +30,7 @@
   let waiting = [];
   let characters = 0;
   let mayStyle = true;
+  let movedAt = 0; // When the reader last moved the words, or first saw them.
 
   // The browser draws nothing before there is a body, and only until then do styles and scripts in the
   // head hold up drawing. So it gets an empty one in advance. The head still loads in its own order.
@@ -64,8 +67,8 @@
 
   function settle() {
     if (over) return;
-    if (!missesStyles() && (document.readyState !== "loading" || body.innerText.trim())) finish();
-    else setTimeout(settle, 50);
+    if (!missesStyles() && (document.readyState !== "loading" || (body.innerText.trim() && lineIsThere()))) finish();
+    else setTimeout(settle, host ? 200 : 50);
   }
   const giveUp = setTimeout(finish, GIVE_UP_MS);
 
@@ -82,14 +85,139 @@
     // The page is drawn underneath first, or it would flash.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        if (shown.scrollTop > 0) {
-          const reading = [...shown.children].find((part) => part.offsetTop + part.offsetHeight > shown.scrollTop);
-          const text = reading?.textContent;
-          [...document.querySelectorAll(BLOCK)].find((part) => text && plain(part) === text)?.scrollIntoView();
-        }
+        keepLine();
         host.remove();
       }),
     );
+  }
+
+  /** The words the reader is at, by when they last moved them: { text, part, share, y }. */
+  function reading() {
+    const { top, bottom } = shown.getBoundingClientRect();
+    const inView = [...shown.children].filter((part) => {
+      const box = part.getBoundingClientRect();
+      return box.bottom > top + 20 && box.top < bottom - 20;
+    });
+    let read = ((performance.now() - movedAt) / 1000) * READING_SPEED;
+    let at = null;
+    for (const part of inView) {
+      const box = part.getBoundingClientRect();
+      const text = plain(part);
+      const cutOff = Math.max(0, (top - box.top) / box.height);
+      const share = Math.min(1, cutOff + read / text.length);
+      const y = box.top + share * box.height;
+      if (at && y > bottom) break; // Nobody reads what isn't on the screen.
+      at = { part, text, share: Math.min(share, (bottom - box.top) / box.height), y: Math.min(y, bottom) };
+      read -= text.length * (1 - cutOff);
+      if (read <= 0) break;
+    }
+    return at;
+  }
+
+  /** Where the page has the line being read: { twin, share, y, isSame }. Null if there is nothing to keep. */
+  function findLine() {
+    const isElsewhere = scrollY > 0 || location.hash; // The browser went back to a place in the page.
+    const at = !(isElsewhere && shown.scrollTop === 0) && reading();
+    if (!at) return null;
+    const blocks = new Map();
+    for (const part of document.querySelectorAll(BLOCK)) {
+      if (part.matches("script,style,template,textarea,title") || part.querySelector(BLOCK) || !part.getClientRects().length) continue;
+      const text = plain(part);
+      if (!text) continue;
+      if (blocks.has(text)) blocks.get(text).push(part);
+      else blocks.set(text, [part]);
+    }
+    const parts = [...shown.children];
+    const from = parts.indexOf(at.part);
+    // A headline may stand in several places.
+    const find = (part) => part && blocks.get(plain(part))?.[parts.slice(0, parts.indexOf(part)).filter((other) => plain(other) === plain(part)).length];
+    const same = find(at.part);
+    if (same) return { twin: same, share: at.share, y: at.y, isSame: true };
+    // The page may leave out or change what its first version said. Then the nearest words count.
+    for (let step = 1; step < parts.length; step++) {
+      for (const part of [parts[from - step], parts[from + step]]) {
+        const twin = find(part);
+        if (twin) return { twin, share: 0, y: part.getBoundingClientRect().top, isSame: false };
+      }
+    }
+    return null;
+  }
+
+  function scrollerOf(part) {
+    let scroller = part.parentElement;
+    while (scroller && !(/auto|scroll/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight + 1)) scroller = scroller.parentElement;
+    return !scroller || scroller === document.body || scroller === root ? (document.scrollingElement ?? root) : scroller;
+  }
+  const distance = ({ twin, share, y }) => {
+    const box = twin.getBoundingClientRect();
+    return box.top + share * box.height - y;
+  };
+
+  /** Whether the part of the page that has arrived reaches far enough to put the line in its place. */
+  function lineIsThere() {
+    if (!host) return true;
+    const mark = findLine();
+    if (!mark?.isSame) return false;
+    const { scrollTop, scrollHeight, clientHeight } = scrollerOf(mark.twin);
+    return scrollTop + distance(mark) <= scrollHeight - clientHeight;
+  }
+
+  /** Puts the line being read where it was, and keeps it there while the page still moves. */
+  function keepLine() {
+    const mark = findLine();
+    if (!mark) return;
+    const { twin } = mark;
+    if (document.activeElement === host) {
+      // The keyboard and a screen reader go on from here, too.
+      // Text isn't a control, so it gets no frame.
+      const { outline } = twin.style;
+      const had = twin.getAttribute("tabindex");
+      twin.tabIndex = -1;
+      twin.style.outline = "none";
+      twin.focus({ preventScroll: true });
+      twin.addEventListener("blur", () => {
+        twin.style.outline = outline;
+        if (had === null) twin.removeAttribute("tabindex");
+      }, { once: true });
+    }
+    const scroller = scrollerOf(twin);
+    const place = () => {
+      const off = distance(mark);
+      if (Math.abs(off) > 1) scroller.scrollBy({ top: off, behavior: "instant" });
+    };
+    place();
+    host.remove();
+    // A bar that the site keeps at the top must not cover the line.
+    let cover = document.elementFromPoint(twin.getBoundingClientRect().left + 8, Math.max(1, mark.y - 12));
+    while (cover && !/fixed|sticky/.test(getComputedStyle(cover).position)) cover = cover.parentElement;
+    if (cover && !cover.contains(twin)) {
+      const { bottom } = cover.getBoundingClientRect();
+      if (bottom > mark.y - 24 && bottom < innerHeight / 3) mark.y = bottom + 32;
+    }
+    const until = performance.now() + KEEP_LINE_MS;
+    const theirs = new AbortController();
+    // The browser would scroll by itself when the page grows, and that couldn't be told from a reader.
+    const { overflowAnchor } = scroller.style;
+    scroller.style.overflowAnchor = "none";
+    let leftAt = scroller.scrollTop;
+    /** A key, a search in the page, a screen reader or the site itself. A page that got shorter is none. */
+    const someoneScrolled = () => {
+      const { scrollTop, scrollHeight, clientHeight } = scroller;
+      return Math.abs(scrollTop - leftAt) > 1 && !(scrollTop < leftAt && scrollTop >= scrollHeight - clientHeight - 1);
+    };
+    const stop = () => {
+      theirs.abort();
+      scroller.style.overflowAnchor = overflowAnchor;
+      if (!scroller.getAttribute("style")) scroller.removeAttribute("style");
+    };
+    for (const name of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(name, () => theirs.abort(), { capture: true, passive: true, signal: theirs.signal });
+    const keep = () => {
+      if (theirs.signal.aborted || performance.now() > until || !twin.isConnected || someoneScrolled()) return stop();
+      place();
+      leftAt = scroller.scrollTop;
+      requestAnimationFrame(keep);
+    };
+    keep();
   }
 
   function show() {
@@ -104,13 +232,15 @@
         // createElement, or a style sheet object, does not have that effect.
         inside.innerHTML = `<style>${LOOK}</style><main></main>`;
       } else {
-        const look = new CSSStyleSheet();
-        look.replaceSync(LOOK);
-        inside.adoptedStyleSheets = [look];
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(LOOK);
+        inside.adoptedStyleSheets = [sheet];
         inside.append(document.createElement("main"));
       }
       shown = inside.querySelector("main");
       root.append(host);
+      movedAt = performance.now();
+      shown.addEventListener("scroll", () => (movedAt = performance.now()), { passive: true });
       // The first style sheet of a page holds up drawing even with a body there. Off and on again
       // corrects that. The load that is under way goes on, and scripts still wait for it.
       const link = document.querySelector("head link[rel~=stylesheet i]");

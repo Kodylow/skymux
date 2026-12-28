@@ -176,6 +176,13 @@ hostile network can draw a site to itself that way, too.
   network sees the lookup of, and a connection to, nearly every site on port 443, and a site that then
   goes through the relay may have seen the device's address in the connection that lost. That is what
   both see without SkyMux. With `--always-relay` nothing is looked up or tried for this.
+- **Looking for the cause of trouble.** While something seems wrong, or while the status page is open and the
+  last sign of a working connection is over 10 seconds old, a computer looks up and connects to Cloudflare, Google and Apple without the
+  relay (`trouble.rs`). They see the device's address, but nothing about the sites it opens. With
+  `--always-relay` it asks only through the relay. Web pages can't start this, but programs on the device can.
+- **Connecting before SkyMux is on.** With Boost chosen, the Android app connects to the relay while its main
+  screen is open, for two minutes at most, so the relay sees the device's address and its pass. The local
+  proxies listen during that time, too, so another app that uses them on purpose goes through the relay.
 - **What a network can do with it.** It can answer a lookup wrongly or accept connections itself, and so
   draw any site to the direct way. Website encryption is untouched, so it can block or delay but not read
   or change. If the site refuses, stays silent for a second or sends a TLS alert before it answers, the

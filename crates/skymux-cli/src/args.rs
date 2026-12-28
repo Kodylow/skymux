@@ -193,6 +193,9 @@ pub(crate) struct ConnectArgs {
     /// Extra certificate authority for package registries (testing only)
     #[arg(long, hide = true)]
     pub(crate) packages_ca_cert: Option<PathBuf>,
+    /// Certificate authority to trust when looking whether the internet works (testing only)
+    #[arg(long, hide = true)]
+    pub(crate) check_ca_cert: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) certs: CertArgs,
     /// Name in the relay's certificate

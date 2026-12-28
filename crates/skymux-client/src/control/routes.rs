@@ -173,8 +173,13 @@ where
             if raw_target.ends_with("?from=extension") {
                 state.mode.extension_is_there();
             }
+            let status = state.mode.status().await;
             let resp = StatusResponse {
-                status: state.mode.status().await,
+                // Looking may ask the internet, so only for a page that shows it.
+                trouble: raw_target
+                    .ends_with("?trouble")
+                    .then(|| state.lookout.glance(&status)),
+                status,
                 http_port: state.proxies.http.port(),
             };
             let body = serde_json::to_string_pretty(&resp)?;

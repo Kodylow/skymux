@@ -184,6 +184,7 @@ class SkyMuxVpnService : VpnService() {
         }
 
         FlightMonitor.attach(this)
+        OngoingWatch.attach(this) { FlightNotifications.refreshOngoing(this) }
         worker.execute {
             startTunnelOnWorker()
         }
@@ -370,6 +371,7 @@ class SkyMuxVpnService : VpnService() {
 
     override fun onDestroy() {
         FlightMonitor.detach(this)
+        OngoingWatch.detach()
         stopSkyMux(clearError = VpnState.current != VpnState.State.ERROR)
         try {
             getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)

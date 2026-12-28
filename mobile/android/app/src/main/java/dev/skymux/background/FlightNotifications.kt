@@ -69,14 +69,16 @@ internal object FlightNotifications {
 
     /** The notification Android requires while the VPN runs. */
     fun ongoing(context: Context): Notification {
-        val store = CredentialStore(context)
-        val direct = store.getMode() == CredentialStore.MODE_DIRECT || !store.hasRelay()
-        val text = listOfNotNull(
-            FlightMemory.currentFlightLabel(context),
-            if (direct) "Direct Mode" else "Relay Mode",
-        ).joinToString(" · ")
         manager(context)
-        val builder = builder(context, CHANNEL_ONGOING, "SkyMux is on", text)
+        // Only what is known to be wrong. Without a check, "on" could be read as "working".
+        val trouble = OngoingWatch.trouble
+        val builder = builder(
+            context,
+            CHANNEL_ONGOING,
+            context.getString(trouble?.title ?: R.string.app_name),
+            if (trouble == null) FlightMemory.currentFlightLabel(context).orEmpty() else context.getString(trouble.text),
+        )
+        builder
             .setContentIntent(openApp(context))
             .setOngoing(true)
             .setShowWhen(false)
