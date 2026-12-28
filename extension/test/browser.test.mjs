@@ -479,7 +479,7 @@ describe("in Chromium", { concurrency: 3 }, () => {
         session.socket.close();
       }
       await until(() => browser.evaluate("![...document.documentElement.children].some((part) => part.localName === 'div')"), `${way}: the page`);
-      assert.equal(await browser.evaluate("document.body.inert"), false);
+      assert.deepEqual(await browser.evaluate("[document.body.inert, document.documentElement.hasAttribute('style')]"), [false, false], "the page is as the site made it");
     }
   });
 

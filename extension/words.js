@@ -50,6 +50,7 @@
   let mayStyle = true;
   let bar = null; // Only with "stay".
   let stays = false; // The page is ready, and waits for the reader.
+  let overflow = ""; // What the page itself says about its scroll bar.
   let movedAt = 0; // When the reader last moved the words, or first saw them.
 
   // The browser draws nothing before there is a body, and only until then do styles and scripts in the
@@ -114,6 +115,8 @@
   function leave() {
     if (over) return;
     if (body) body.inert = false;
+    root.style.overflow = overflow;
+    if (!root.getAttribute("style")) root.removeAttribute("style");
     stays = false;
     finish();
   }
@@ -222,8 +225,16 @@
     const { twin } = mark;
     if (document.activeElement === host) {
       // The keyboard and a screen reader go on from here, too.
+      // Text isn't a control, so it gets no frame.
+      const { outline } = twin.style;
+      const had = twin.getAttribute("tabindex");
       twin.tabIndex = -1;
+      twin.style.outline = "none";
       twin.focus({ preventScroll: true });
+      twin.addEventListener("blur", () => {
+        twin.style.outline = outline;
+        if (had === null) twin.removeAttribute("tabindex");
+      }, { once: true });
     }
     const scroller = scrollerOf(twin);
     const place = () => {
@@ -273,6 +284,9 @@
         host.style.setProperty("display", "flex", "important");
         host.style.setProperty("flex-direction", "column", "important");
         shown.tabIndex = 0;
+        // A second scroll bar would appear beside the words, and break their lines anew.
+        overflow = root.style.overflow;
+        root.style.overflow = "hidden";
         bar = document.createElement("p");
         bar.className = "bar";
         bar.role = "status";
