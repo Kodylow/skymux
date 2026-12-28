@@ -6,15 +6,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.text.InputType
-import android.text.SpannableStringBuilder
-import android.text.Spanned
-import android.text.style.ForegroundColorSpan
 import android.text.format.DateUtils
 import android.text.format.Formatter
-import android.text.style.RelativeSizeSpan
 import android.view.View
 import android.widget.EditText
-import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.TextView
 import android.widget.Toast
@@ -51,9 +46,6 @@ class SettingsActivity : Page() {
         onTap(R.id.privacy) { openWeb(PRIVACY_URL) }
         onTap(R.id.notifications_allow) { allowNotifications() }
 
-        label(R.id.flights_off, R.string.flights_off, R.string.flights_off_text)
-        label(R.id.flights_ask, R.string.flights_ask, R.string.flights_ask_text)
-        label(R.id.flights_auto, R.string.flights_auto, R.string.flights_auto_text)
         val flights = findViewById<RadioGroup>(R.id.flights)
         flights.check(flightChoices.entries.first { it.value == FlightMemory.mode(this) }.key)
         flights.setOnCheckedChangeListener { _, id ->
@@ -86,7 +78,7 @@ class SettingsActivity : Page() {
     private fun showNames() {
         val isPrivate = RealNetwork.hasPrivateDns(RealNetwork.link(this))
         findViewById<RowView>(R.id.names_row).summary =
-            getString(if (isPrivate) R.string.fast_names_private else R.string.fast_names_text)
+            getString(if (isPrivate) R.string.fast_names_private else R.string.fast_names_summary)
     }
 
     /** Remembers the choice, and follows it at once if SkyMux is on. */
@@ -171,7 +163,7 @@ class SettingsActivity : Page() {
             }
         }
         findViewById<RowView>(R.id.mobile_row).summary = when {
-            !mobileData.isOn -> getString(R.string.mobile_text)
+            !mobileData.isOn -> getString(R.string.mobile_summary)
             mobileData.isUsedUp -> getString(R.string.mobile_used_up, renewalDate())
             else -> getString(R.string.mobile_used, size(mobileData.usedBytes), size(mobileData.limitBytes))
         }
@@ -221,19 +213,4 @@ class SettingsActivity : Page() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) =
         showNotificationNotice()
-
-    private fun label(id: Int, title: Int, text: Int) {
-        val label = SpannableStringBuilder(getString(title)).append('\n')
-        val start = label.length
-        label.append(getString(text))
-        label.setSpan(RelativeSizeSpan(SMALL_TO_BODY), start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        label.setSpan(
-            ForegroundColorSpan(getColor(R.color.sky_ink_muted)), start, label.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
-        )
-        findViewById<RadioButton>(id).text = label
-    }
-
-    private companion object {
-        const val SMALL_TO_BODY = 14f / 16f
-    }
 }

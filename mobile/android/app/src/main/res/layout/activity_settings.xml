@@ -18,22 +18,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:title="@string/direct_sites" />
-
-        <dev.skymux.screens.RowView
-            android:id="@+id/always_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:title="@string/always_boost"
-            android:summary="@string/always_boost_text">
-
-            <Switch
-                android:id="@+id/always_switch"
-                style="@style/SwitchSmall"
-                android:contentDescription="@string/always_boost"
-                android:saveEnabled="false"
-                android:textOff="@string/turn_off"
-                android:textOn="@string/turn_on" />
-        </dev.skymux.screens.RowView>
     </LinearLayout>
 
     <TextView
@@ -51,15 +35,18 @@
 
             <RadioButton
                 android:id="@+id/flights_off"
-                style="@style/Choice" />
+                style="@style/Choice"
+                android:text="@string/flights_off" />
 
             <RadioButton
                 android:id="@+id/flights_ask"
-                style="@style/Choice" />
+                style="@style/Choice"
+                android:text="@string/flights_ask" />
 
             <RadioButton
                 android:id="@+id/flights_auto"
-                style="@style/Choice" />
+                style="@style/Choice"
+                android:text="@string/flights_auto" />
     </RadioGroup>
 
     <LinearLayout
@@ -108,7 +95,8 @@
             android:id="@+id/mobile_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/mobile">
+            android:title="@string/mobile"
+            app:info="@string/mobile_text">
 
             <Switch
                 android:id="@+id/mobile_switch"
@@ -150,7 +138,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:title="@string/phone_test"
-            android:summary="@string/phone_test_summary"
             app:opensScreen="true" />
 
         <dev.skymux.screens.RowView
@@ -174,7 +161,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:title="@string/share"
-            android:summary="@string/share_text">
+            android:summary="@string/share_summary"
+            app:info="@string/share_text">
 
             <Switch
                 android:id="@+id/share_switch"
@@ -198,10 +186,28 @@
     <LinearLayout style="@style/Card">
 
         <dev.skymux.screens.RowView
+            android:id="@+id/always_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/always_boost"
+            android:summary="@string/always_boost_summary"
+            app:info="@string/always_boost_text">
+
+            <Switch
+                android:id="@+id/always_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/always_boost"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.screens.RowView>
+
+        <dev.skymux.screens.RowView
             android:id="@+id/names_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/fast_names">
+            android:title="@string/fast_names"
+            app:info="@string/fast_names_text">
 
             <Switch
                 android:id="@+id/names_switch"

@@ -104,6 +104,13 @@
                 android:layout_marginTop="16dp" />
         </LinearLayout>
 
+        <Button
+            android:id="@+id/numbers_toggle"
+            style="@style/Button.Text"
+            android:layout_width="wrap_content"
+            android:layout_marginStart="-20dp"
+            android:layout_marginTop="-12dp" />
+
         <LinearLayout
             android:id="@+id/numbers"
             style="@style/Card" />

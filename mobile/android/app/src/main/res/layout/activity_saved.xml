@@ -182,7 +182,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:title="@string/next_pages"
-                android:summary="@string/next_pages_text">
+                android:summary="@string/next_pages_summary"
+                app:info="@string/next_pages_text">
 
                 <Switch
                     android:id="@+id/next_switch"
@@ -211,7 +212,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:title="@string/pack"
-                android:summary="@string/pack_text">
+                android:summary="@string/pack_summary"
+                app:info="@string/pack_text">
 
                 <Switch
                     android:id="@+id/pack_switch"
@@ -250,7 +252,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:title="@string/pack_sites"
-                    android:summary="@string/pack_sites_text">
+                    android:summary="@string/pack_sites_summary"
+                    app:info="@string/pack_sites_text">
 
                     <Switch
                         android:id="@+id/sites_switch"
@@ -265,8 +268,7 @@
                     android:id="@+id/mobile_row"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:title="@string/pack_mobile"
-                    android:summary="@string/pack_mobile_text">
+                    android:title="@string/pack_mobile">
 
                     <Switch
                         android:id="@+id/mobile_switch"

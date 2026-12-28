@@ -1,7 +1,8 @@
 import SkyMuxKit
 import SwiftUI
 
-/// Said beside the switch and where a check offers it.
+/// Said beside the switch and where a check offers it. The long one opens from the info button.
+let fastNamesSummary = "Cloudflare can see which sites you open, and filters in your router may be skipped."
 let fastNamesText = "Without Boost, SkyMux asks Cloudflare for website addresses instead of this \(wifi). Cloudflare can see which sites you open, and filters in your router or on this Mac may be skipped."
 
 /// Names what slows the internet down, and offers to keep what helped.
@@ -12,7 +13,7 @@ struct FixPage: View {
         SubPage(title: "Fix slow internet", back: { model.page = .main }) {
             switch model.checkup {
             case .idle:
-                sentence("Finds out what slows you down: the \(wifi), the router, the provider or something else. Then SkyMux tries a fix and shows whether it helped. It takes about half a minute and uses up to 60 MB.")
+                sentence("Finds the cause, then tries a fix. Takes about half a minute and up to 60 MB.")
                 start("Find the cause")
             case .checking(let step):
                 HStack(spacing: 8) {
@@ -51,7 +52,7 @@ struct FixPage: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             if let fix = model.offeredFix {
-                if fix == .fastNames { sentence(fastNamesText).font(.callout).foregroundStyle(.secondary) }
+                if fix == .fastNames { sentence(fastNamesSummary).font(.callout).foregroundStyle(.secondary) }
                 Button(Self.label(fix)) { model.keep(fix) }
                     .buttonStyle(MainButtonStyle())
                     .keyboardShortcut(.defaultAction)

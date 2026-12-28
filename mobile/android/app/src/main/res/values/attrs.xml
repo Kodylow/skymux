@@ -6,5 +6,7 @@
         <attr name="android:summary" />
         <!-- Shows the arrow that means "opens another screen". -->
         <attr name="opensScreen" format="boolean" />
+        <!-- What the row leaves out. Shows a button that opens it. -->
+        <attr name="info" format="string" />
     </declare-styleable>
 </resources>

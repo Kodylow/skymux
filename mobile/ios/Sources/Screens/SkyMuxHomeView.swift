@@ -194,9 +194,7 @@ public struct SkyMuxHomeView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Help make SkyMux faster for everyone?")
                 .font(.body.weight(.semibold))
-            Text(SkyMuxSharing.text)
-                .font(.subheadline)
-                .foregroundColor(SkyColor.inkMuted)
+            SkyMuxNote(text: SkyMuxSharing.summary, about: "Help make SkyMux faster", more: SkyMuxSharing.text)
             HStack(spacing: 12) {
                 Button("No thanks") { model.chooseSharing(false) }
                 Button("Help") { model.chooseSharing(true) }
@@ -243,7 +241,7 @@ public struct SkyMuxHomeView: View {
             SkyMuxRow(
                 icon: "doc.plaintext",
                 title: "Open a page in Express",
-                subtitle: "A lighter copy you can also save for the flight. Your server can read it."
+                subtitle: "Your server can read it."
             ) {
                 Image(systemName: "arrow.up.right")
                     .foregroundColor(SkyColor.inkMuted)
@@ -260,7 +258,7 @@ public struct SkyMuxHomeView: View {
             Button {
                 model.isConnectingServer = true
             } label: {
-                SkyMuxRow(icon: "bolt.fill", title: "Get Boost", subtitle: "Uses several connections at once") {
+                SkyMuxRow(icon: "bolt.fill", title: "Get Boost", subtitle: "Optional, for slow Wi‑Fi") {
                     Image(systemName: "chevron.right")
                         .foregroundColor(SkyColor.inkMuted)
                         .accessibilityHidden(true)
@@ -289,7 +287,7 @@ private struct SkyMuxSavedPagesRow: View {
             }
             .padding(.top, 12)
         } label: {
-            SkyMuxRowLabel(icon: "bookmark", title: "Saved pages", subtitle: "Open without internet")
+            SkyMuxRowLabel(icon: "bookmark", title: "Saved pages")
                 .foregroundColor(SkyColor.ink)
         }
         .modifier(SkyMuxCard())
@@ -300,8 +298,9 @@ private struct SkyMuxPackRow: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     @Binding var isOpen: Bool
 
-    private var subtitle: String {
-        guard model.packList?.choices.isOn == true else { return "Pages that load themselves on good Wi‑Fi" }
+    /// Only while there is something to report.
+    private var subtitle: String? {
+        guard model.packList?.choices.isOn == true else { return nil }
         let count = model.savedPages.filter(\.isPacked).count
         return count == 1 ? "On · 1 page packed" : "On · \(count) pages packed"
     }

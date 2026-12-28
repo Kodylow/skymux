@@ -3,7 +3,7 @@ name: Web page design rules
 description: The owner's rules for text, UI, layout and behavior on SkyMux pages, and what was removed because of them
 ---
 
-- **Text:** delete anything a person can act without. One term per concept. Plain, literal copy with no slogans, eyebrows, all caps, "X, not Y" phrasing or separator characters. Each fact once per page. Buttons name the exact action. Secondary explanations go in tooltips. Inputs get one label.
+- **Text:** delete anything a person can act without. One term per concept. Plain, literal copy with no slogans, eyebrows, all caps, "X, not Y" phrasing or separator characters. Each fact once per page. Buttons name the exact action. Secondary explanations go in tooltips. In the apps, an info button does that job, because phones have no hover: the row keeps the one sentence people decide on, such as who can read what, and the button opens the rest. Inputs get one label.
 - **UI:** as few elements and borders as possible, no nested borders, no colored left borders, no glows, gradients, pulsing or decorative icons. Color only for meaning. Badges only for exceptions. Logos instead of brand names.
 - **Layout:** one shared page container on every page, no extra max widths on text, one dominant element per view, main content above the fold on a 14-inch laptop, controls next to what they change, no layout shift.
 - **Behavior:** one filled primary button per view, whole rows clickable, summary first, no nested modals, tabs and filters in the URL.

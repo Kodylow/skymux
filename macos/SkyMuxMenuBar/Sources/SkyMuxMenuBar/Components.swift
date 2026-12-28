@@ -225,6 +225,39 @@ struct Chevron: View {
     }
 }
 
+/// What a person decides on, and a button that shows the rest. Pointing at the button says it too.
+struct Note: View {
+    let text: String
+    /// The name of the setting, for VoiceOver.
+    let about: String
+    let more: String
+    @State private var isOpen = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 8) {
+                Text(text).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Button { isOpen.toggle() } label: {
+                    Image(systemName: "info.circle")
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.vertical, -4)
+                .accessibilityLabel("About “\(about)”")
+                .accessibilityValue(isOpen ? "Open" : "Closed")
+                .help(more)
+            }
+            if isOpen {
+                Text(more).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.callout)
+        .foregroundStyle(.secondary)
+    }
+}
+
 /// One sentence and at most two choices, on the soft colour of its tone.
 struct MessageView<Actions: View>: View {
     let text: String

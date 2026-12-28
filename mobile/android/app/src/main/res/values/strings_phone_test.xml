@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="phone_test">Phone test</string>
-    <string name="phone_test_summary">Check that SkyMux works on this phone</string>
     <string name="phone_intro">Tries SkyMux on this phone in about two minutes: your browser, calls, moving between Wi‑Fi and mobile data, and waking up. It uses up to 70 MB, most of it on Wi‑Fi. Your apps lose their connection for a moment while SkyMux turns off and on.</string>
     <string name="phone_needs_skymux">Turn SkyMux on once first, so that Android can ask you about the VPN. Then come back to this test.</string>
     <string name="phone_start">Start the test</string>

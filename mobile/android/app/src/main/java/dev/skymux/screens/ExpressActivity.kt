@@ -77,14 +77,12 @@ class ExpressActivity : Page() {
         opensByItself = opensByItself && canOpen
 
         findViewById<TextView>(R.id.about).setTextOrHide(
-            getString(
-                when {
-                    link == null -> R.string.express_no_link
-                    !canOpen -> R.string.express_needs_boost
-                    needsNotice -> R.string.express_notice
-                    else -> R.string.express_ready
-                },
-            ),
+            when {
+                link == null -> getString(R.string.express_no_link)
+                !canOpen -> getString(R.string.express_needs_boost)
+                needsNotice -> getString(R.string.express_notice)
+                else -> null
+            },
         )
         findViewById<Button>(R.id.full_page).show(link != null)
         val (label, action) = when {

@@ -48,7 +48,7 @@ With Boost on, the extension has a button that opens the page you are on [in Exp
 
 Many sites start silent videos by themselves. While SkyMux is on, those wait, and nothing of them loads until you press play. A video without a picture of its own shows as an empty box with a play button. Videos with sound, and videos that start because you pressed something, work as always.
 
-Sites see a browser that doesn't allow videos to start by themselves. One that looks closely can tell that SkyMux is on. Cameras and video calls are never held back. If a site shows something wrong, turn it off for that site, or turn off **Videos wait for play**. A page that is already open changes when you load it again.
+Sites see a browser that doesn't allow videos to start by themselves. One that looks closely can tell that SkyMux is on. Cameras and video calls are never held back. If a site shows something wrong, turn it off for that site, or turn off **Videos wait for play** under **More options**. A page that is already open changes when you load it again.
 
 ## What it leaves alone
 
@@ -68,7 +68,7 @@ When a download breaks off because the connection was lost, the extension waits 
 
 ## What it costs
 
-A wrong guess costs that page's data, up to about 8 MB for one page. The words of 12 pages are usually well under 1 MB together, and the extension stops at about 3 MB. The extension shows how much it has used today, how many pages it loaded and how many of those you opened. If your Wi-Fi plan is limited by data, turn it off.
+A wrong guess costs that page's data, up to about 8 MB for one page. The words of 12 pages are usually well under 1 MB together, and the extension stops at about 3 MB. The extension shows how much it has used today, how many pages it loaded and how many of those you opened, under **More options**. If your Wi-Fi plan is limited by data, turn it off.
 
 Websites see a visit when a page is loaded early, even if you never open it. The request is marked as early, and good analytics tools leave it out.
 

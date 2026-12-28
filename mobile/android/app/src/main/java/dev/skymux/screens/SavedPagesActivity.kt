@@ -136,7 +136,7 @@ class SavedPagesActivity : Page() {
                 !connected && link != null -> getString(R.string.save_needs_boost)
                 connected && !prefs.expressNoticeAccepted -> getString(R.string.express_notice)
                 !connected -> getString(R.string.express_needs_boost)
-                else -> getString(R.string.express_ready)
+                else -> null
             },
         )
         showMainButton(!pages.isNullOrEmpty())
