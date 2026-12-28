@@ -4,13 +4,17 @@ import java.net.Proxy;
 import java.net.URL;
 import java.net.HttpURLConnection;
 import java.io.InputStream;
+import java.util.Arrays;
 
 /**
  * An app that ignores Android's proxy setting, for test-vpn.py. Loads one page and prints its status,
  * the address the app saw, the size and the seconds. With "proxy", it uses SkyMux's proxy instead,
- * as an app that obeys the setting does.
+ * as an app that obeys the setting does. With "paced", it takes in at most 10 MB a second, so that a
+ * large page lasts a while on any network.
  */
 public final class OtherApp {
+    private static final long PACED_BYTES_PER_MS = 10_000;
+
     public static void main(String[] args) {
         try {
             load(args);
@@ -23,7 +27,8 @@ public final class OtherApp {
     private static void load(String[] args) throws Exception {
         URL url = new URL(args[0]);
         int timeout = Integer.parseInt(args[1]) * 1000;
-        boolean usesProxy = args.length > 2;
+        boolean usesProxy = Arrays.asList(args).contains("proxy");
+        boolean isPaced = Arrays.asList(args).contains("paced");
         long started = System.nanoTime();
         String address = usesProxy ? "proxy" : InetAddress.getByName(url.getHost()).getHostAddress();
         Proxy proxy = usesProxy
@@ -34,10 +39,15 @@ public final class OtherApp {
         connection.setReadTimeout(timeout);
         int status = connection.getResponseCode();
         long size = 0;
+        long bodyStarted = System.nanoTime();
         try (InputStream body = connection.getInputStream()) {
             byte[] buffer = new byte[65536];
             for (int read; (read = body.read(buffer)) > 0; ) {
                 size += read;
+                long early = size / PACED_BYTES_PER_MS - (System.nanoTime() - bodyStarted) / 1_000_000;
+                if (isPaced && early > 0) {
+                    Thread.sleep(early);
+                }
             }
         }
         double seconds = (System.nanoTime() - started) / 1e9;

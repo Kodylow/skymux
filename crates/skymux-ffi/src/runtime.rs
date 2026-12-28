@@ -8,12 +8,15 @@ use std::os::fd::OwnedFd;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 use tokio::runtime::{Handle, Runtime};
+use zeroize::Zeroizing;
 
 struct Running {
     rt: Runtime,
     engine: Arc<Engine>,
     /// Held to keep the VPN interface open.
     tun: Option<Tun>,
+    /// The config of an engine that only waits for the person to turn SkyMux on.
+    prepared: Option<Zeroizing<String>>,
 }
 
 static STATE: Mutex<Option<Running>> = Mutex::new(None);
@@ -39,12 +42,43 @@ fn running() -> Option<(Handle, Arc<Engine>)> {
 }
 
 /// Start the engine, replacing any running one. An invalid config leaves the running engine
-/// untouched; a valid one stops it first, because both use the same listener ports.
+/// untouched; a valid one stops it first, because both use the same listener ports. An engine that
+/// [`prepare`] started with the same config carries on instead, with the connections it has.
 pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
-    let StartPlan { route, listen } = parse_start_plan(cfg_str)?;
+    let plan = parse_start_plan(cfg_str)?;
     let _lifecycle = lifecycle_lock();
+    if let Some(running) = state_lock().as_mut() {
+        let is_ready = running.prepared.as_ref().is_some_and(|p| **p == cfg_str);
+        if is_ready {
+            running.prepared = None;
+            return Ok(());
+        }
+    }
     stop_running();
+    launch(plan, None)
+}
 
+/// Connect ahead of a likely [`start`]. Leaves an engine that already runs alone.
+pub(crate) fn prepare(cfg_str: &str) -> anyhow::Result<()> {
+    let plan = parse_start_plan(cfg_str)?;
+    let _lifecycle = lifecycle_lock();
+    if state_lock().is_some() {
+        return Ok(());
+    }
+    launch(plan, Some(cfg_str.to_string().into()))
+}
+
+/// Stop the engine if nobody has turned it on since [`prepare`].
+pub(crate) fn stop_prepared() {
+    let _lifecycle = lifecycle_lock();
+    let is_waiting = state_lock().as_ref().is_some_and(|r| r.prepared.is_some());
+    if is_waiting {
+        stop_running();
+    }
+}
+
+fn launch(plan: StartPlan, prepared: Option<Zeroizing<String>>) -> anyhow::Result<()> {
+    let StartPlan { route, listen } = plan;
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("skymux")
@@ -70,6 +104,7 @@ pub(crate) fn start(cfg_str: &str) -> anyhow::Result<()> {
         rt,
         engine: Arc::new(engine),
         tun: None,
+        prepared,
     });
     Ok(())
 }
@@ -173,7 +208,10 @@ pub(crate) fn stop() {
 
 fn stop_running() {
     let prev = state_lock().take();
-    if let Some(Running { rt, engine, tun }) = prev {
+    if let Some(Running {
+        rt, engine, tun, ..
+    }) = prev
+    {
         drop(tun);
         drop(engine);
         rt.shutdown_timeout(Duration::from_millis(300));

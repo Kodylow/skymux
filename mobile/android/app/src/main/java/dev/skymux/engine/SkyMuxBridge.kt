@@ -21,6 +21,12 @@ object SkyMuxBridge {
 
     external fun start(configJson: String): Int
 
+    /** Connects ahead of a likely [start] with exactly the same config. Does nothing while SkyMux is on. */
+    external fun prepare(configJson: String): Int
+
+    /** Ends what [prepare] began, unless [start] has taken it over. */
+    external fun stopPreparing()
+
     /** Hands the VPN interface to the engine, which owns and closes [fd] from then on, even on failure. */
     external fun attachTun(fd: Int, optionsJson: String): Int
     external fun statusJson(): String?

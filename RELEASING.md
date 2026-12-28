@@ -9,7 +9,7 @@ is rejected.
    before 1.0, anything that changes options, the relay protocol or the C interface is a minor one.
 
    ```bash
-   scripts/version.sh --set 0.10.0
+   scripts/version.sh --set 0.10.1
    ```
 
 2. In `CHANGELOG.md`, check that every change people will notice is listed. Replace `Unreleased` with
@@ -57,8 +57,8 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
 
    ```bash
    git fetch origin && git switch --detach <commit>
-   scripts/version.sh --check-tag v0.10.0
-   git tag v0.10.0 && git push origin v0.10.0
+   scripts/version.sh --check-tag v0.10.1
+   git tag v0.10.1 && git push origin v0.10.1
    ```
 
 2. Install each download on a real device and check that it shows the new version.
@@ -66,7 +66,7 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
    the formula to the tap repository, `Kodylow/homebrew-tap`:
 
    ```bash
-   gh release download v0.10.0 --pattern 'skymux-v*.tar.gz.sha256' --dir dist
+   gh release download v0.10.1 --pattern 'skymux-v*.tar.gz.sha256' --dir dist
    packaging/homebrew/render.sh > ../homebrew-tap/Formula/skymux.rb
    brew install kodylow/tap/skymux && brew test skymux
    ```
@@ -86,5 +86,5 @@ Do these in order. A crates.io version can't be replaced or deleted, so it comes
   published yet. Open the run and choose **Re-run failed jobs**.
 - **Before crates.io:** fix it, then release the next patch version. Don't move a tag that people may
   have downloaded.
-- **After crates.io:** `cargo yank skymux@0.10.0` stops new installs of a bad version. Then release
+- **After crates.io:** `cargo yank skymux@0.10.1` stops new installs of a bad version. Then release
   a patch.

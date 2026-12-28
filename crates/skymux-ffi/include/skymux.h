@@ -49,6 +49,19 @@ extern "C" {
 int32_t skymux_start(const char *config_json);
 
 /**
+ * Connect to the relay ahead of a likely skymux_start(), such as while the screen with the switch is
+ * open. skymux_start() with exactly the same config then carries on with these connections. Does
+ * nothing while an engine runs. Until skymux_start(), the relay sees this device's address and nothing
+ * else, unless a program uses the listeners.
+ *
+ * Returns 0 on success, non-zero on error.
+ */
+int32_t skymux_prepare(const char *config_json);
+
+/** Stop what skymux_prepare() began. Does nothing once skymux_start() has taken it over. */
+void skymux_prepare_stop(void);
+
+/**
  * Carry the packets of a VPN interface through the running engine, so that every app is
  * covered and not only those that obey the VPN's proxy setting. Call it after skymux_start().
  *

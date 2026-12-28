@@ -42,7 +42,7 @@ pub struct PortResult {
     pub reply_ms: Option<f64>,
 }
 
-pub(super) async fn check(
+pub(crate) async fn check(
     target: PortTarget,
     tls: Arc<ClientConfig>,
     timeout: Duration,

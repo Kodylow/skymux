@@ -12,29 +12,42 @@ a { color: inherit; }
 </style>
 <h1 id="state" role="status">Checking…</h1>
 <p id="detail"></p>
+<p id="sign-in" hidden><a href="http://connectivitycheck.gstatic.com/generate_204">Open the sign-in page</a></p>
 <p id="express" hidden><a>Open a page in Express</a></p>
 <script>
 const $ = (id) => document.getElementById(id);
 // Leaves unchanged words alone, so screen readers don't repeat them every few seconds.
 const say = (id, words) => { if ($(id).textContent !== words) $(id).textContent = words; };
+// Says whose fault it is when nothing loads. On means that an answer came a moment ago.
+const TROUBLE = {
+  none: ["On", ""],
+  checking: ["No answer yet", "Finding out why."],
+  no_network: ["This computer isn't on any network", "Connect it to the Wi-Fi."],
+  no_internet: ["This Wi-Fi has no internet right now", "Nothing answers, with or without SkyMux. Pages load again when the Wi-Fi does."],
+  sign_in: ["This Wi-Fi wants you to sign in", ""],
+  refused: ["Your pass or token was refused", "Connect again with a new code."],
+  server: ["Can't connect to the SkyMux server", "The internet works without it. To go on now, run skymux connect --direct."],
+  unsure: ["Something is wrong, and it isn't clear what", "For a longer check, run skymux fix."],
+};
 async function show() {
-  let state = "SkyMux is off", detail = "Start it again with skymux connect.", express = false;
+  if (document.hidden) return;
+  let state = "SkyMux is off", detail = "Start it again with skymux connect.", express = false, signIn = false;
   try {
-    const reply = await fetch("/status", { signal: AbortSignal.timeout(5000) });
+    const reply = await fetch("/status?trouble", { signal: AbortSignal.timeout(5000) });
     if (!reply.ok) return;
     const now = await reply.json();
-    const isOn = now.healthy_carriers > 0;
-    state = isOn ? "SkyMux is on" : "Reconnecting…";
-    detail = now.mode === "direct" ? "Working without a server." : isOn
-      ? `Your server answers in ${Math.round(now.avg_rtt_ms)} ms.`
-      : "Your server doesn't answer. SkyMux keeps trying.";
-    express = isOn && now.mode === "relay";
+    if (now.trouble === "checking" && $("state").textContent === "Checking…") return;
+    [state, detail] = TROUBLE[now.trouble];
+    express = now.trouble === "none" && now.mode === "relay";
+    signIn = now.trouble === "sign_in";
     $("express").firstChild.href = `http://127.0.0.1:${now.http_port}/`;
   } catch {}
   say("state", state);
   say("detail", detail);
+  $("sign-in").hidden = !signIn;
   $("express").hidden = !express;
 }
 show();
-setInterval(show, 3000);
+setInterval(show, 1000);
+document.addEventListener("visibilitychange", show);
 </script>

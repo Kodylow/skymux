@@ -10,7 +10,7 @@ use crate::whole_mac::WholeMac;
 use anyhow::{anyhow, Context, Result};
 use skymux_client::direct::DirectAccelerator;
 use skymux_client::doctor::PUBLIC_NAME_SERVER;
-use skymux_client::{ClientListenConfig, Engine};
+use skymux_client::{ClientListenConfig, Engine, Trouble};
 use skymux_core::{CarrierPool, ConnectFailureReason, ExtraNetwork, PoolConfig};
 use skymux_net::{build_client_tls_config, raise_open_file_limit, DeviceNetwork};
 use std::convert::Infallible;
@@ -60,6 +60,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                 });
                 let mut engine = Engine::start(accel, listen).await?;
                 engine.watch_device();
+                engine.follow_trouble(say_trouble);
                 tokio::select! {
                     err = engine.stopped() => Err(err),
                     never = announce_direct(&args) => match never {},
@@ -81,6 +82,7 @@ pub(crate) async fn run_connect(args: ConnectArgs) -> Result<()> {
                 )?;
                 let mut engine = Engine::start(pool.clone(), listen).await?;
                 engine.watch_device();
+                engine.follow_trouble(say_trouble);
                 engine.follow_sharing(saved::shares);
                 use_extra_network(&args, &pool).await;
                 let announce = async {
@@ -258,6 +260,7 @@ async fn run_token_relay(
     ))?;
     let mut engine = Engine::start(pool.clone(), listen).await?;
     engine.watch_device();
+    engine.follow_trouble(say_trouble);
     engine.follow_sharing(saved::shares);
     use_extra_network(args, &pool).await;
     tokio::select! {
@@ -334,44 +337,43 @@ async fn announce_on(args: &ConnectArgs, pool: &CarrierPool, at: &str) -> Infall
     }
     let whole_mac = turn_on_whole_mac(args);
     print_usage(args, whole_mac.is_some());
-    report_outages(pool, at).await
+    report_moves(pool).await
 }
 
-/// Says when the relay stops answering, and when it is back.
-async fn report_outages(pool: &CarrierPool, at: &str) -> Infallible {
-    let mut reported = None;
-    let mut at = at.to_string();
+/// Says only whose fault it is when nothing loads, and when that is over.
+fn say_trouble(now: Trouble) {
+    println!(
+        "{}",
+        match now {
+            Trouble::None | Trouble::Checking => "Working again.",
+            Trouble::NoNetwork => "This computer isn't on any network.",
+            Trouble::NoInternet =>
+                "This Wi-Fi has no internet right now. Nothing answers, with or without SkyMux.",
+            Trouble::SignIn =>
+                "This Wi-Fi wants you to sign in: http://connectivitycheck.gstatic.com/generate_204",
+            Trouble::Refused => "Your pass or token was refused. Connect again with a new code.",
+            Trouble::Server => {
+                "Can't connect to the SkyMux server. The internet works without it."
+            }
+            Trouble::Unsure => "Something is wrong, and it isn't clear what. Try: skymux fix",
+        }
+    );
+}
+
+/// Says when a nearer relay takes over.
+async fn report_moves(pool: &CarrierPool) -> Infallible {
     let mut relay = pool.metrics().await.relay_addr;
     loop {
         tokio::time::sleep(WATCH).await;
         let now = pool.metrics().await;
         if now.relay_addr != relay && now.healthy_carriers > 0 {
-            at = RelayUrl::parse(&now.relay_addr).map_or(at, |url| url.authority());
+            let at = RelayUrl::parse(&now.relay_addr)
+                .map_or_else(|_| now.relay_addr.clone(), |url| url.authority());
             println!(
                 "Now through {at}, which is nearer ({:.0} ms delay).",
                 now.avg_rtt_ms
             );
             relay = now.relay_addr;
-        }
-        let failure = match now.last_failure {
-            Some(failure) if now.healthy_carriers == 0 => Some(failure.reason),
-            // Between losing the last connection and the first failed try, nothing is certain.
-            _ if now.healthy_carriers == 0 => reported,
-            _ => None,
-        };
-        if failure == reported {
-            continue;
-        }
-        reported = failure;
-        match failure {
-            None => println!("Back on, through {at}."),
-            Some(ConnectFailureReason::PassRejected) => println!("{}", rejected(&at)),
-            Some(ConnectFailureReason::RelayUnreachable) => {
-                println!("Can't reach {at}. Still trying…");
-            }
-            Some(ConnectFailureReason::TlsFailed) => {
-                println!("Can't connect to {at} securely. Still trying…");
-            }
         }
     }
 }

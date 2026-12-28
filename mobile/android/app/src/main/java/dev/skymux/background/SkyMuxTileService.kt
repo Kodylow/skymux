@@ -56,7 +56,8 @@ class SkyMuxTileService : TileService() {
         val (state, subtitle) = when {
             FlightMemory.isWaitingForSignIn(this) -> Tile.STATE_INACTIVE to "Sign in to Wi-Fi"
             else -> when (VpnState.current) {
-                VpnState.State.CONNECTED -> Tile.STATE_ACTIVE to (FlightMemory.currentFlightLabel(this) ?: "On")
+                VpnState.State.CONNECTED ->
+                    Tile.STATE_ACTIVE to (OngoingWatch.trouble?.let { getString(it.title) } ?: FlightMemory.currentFlightLabel(this) ?: "On")
                 VpnState.State.CONNECTING -> Tile.STATE_ACTIVE to "Connecting…"
                 VpnState.State.ERROR -> Tile.STATE_INACTIVE to "Couldn't connect"
                 VpnState.State.DISCONNECTED -> Tile.STATE_INACTIVE to "Off"

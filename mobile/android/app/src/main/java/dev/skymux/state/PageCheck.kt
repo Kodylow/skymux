@@ -8,6 +8,9 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** What loading a real page found. */
 internal enum class Pages {
@@ -28,7 +31,12 @@ internal class PageCheck(
     private val loads: (throughSkyMux: Boolean) -> Boolean,
     private val background: Executor,
     private val main: Executor,
+    /** Try without SkyMux too when no answer has come for this long. Null waits until SkyMux has failed. */
+    private val compareAfterMs: Long? = null,
 ) {
+    /** Called when an answer is in, so that nobody has to look again to see it. */
+    var onAnswer: () -> Unit = {}
+
     private var pages = Pages.UNKNOWN
     private var network: Any? = null
     private var nextAt = 0L
@@ -60,12 +68,26 @@ internal class PageCheck(
         checking = true
         val thisRound = round
         background.execute {
+            val without = FutureTask { loads(false) }
             val found = when {
-                loads(true) -> Pages.LOADING
-                loads(false) -> Pages.STUCK
+                loadsThroughSkyMux(without) -> Pages.LOADING
+                without.run { run(); get() } -> Pages.STUCK
                 else -> Pages.NO_INTERNET
             }
             main.execute { if (thisRound == round) finish(now, found) }
+        }
+    }
+
+    /** Lets [without] begin early if this takes long, so that a dead network is known in half the time. */
+    private fun loadsThroughSkyMux(without: FutureTask<Boolean>): Boolean {
+        val wait = compareAfterMs ?: return loads(true)
+        val through = FutureTask { loads(true) }
+        background.execute(through)
+        return try {
+            through.get(wait, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            background.execute(without)
+            through.get()
         }
     }
 
@@ -79,12 +101,14 @@ internal class PageCheck(
         }
         failedOnce = false
         pages = found
+        onAnswer()
     }
 
     companion object {
         private const val RECHECK_MS = 30_000L
         private const val RETRY_MS = 5_000L
         private const val TIMEOUT_MS = 8_000
+        private const val COMPARE_AFTER_MS = 2_000L
 
         // HTTPS, so a sign-in page can't pass for the real answer. Not the address that phones use to
         // look for sign-in pages, because some cabin Wi-Fi lets that one through before sign-in.
@@ -93,7 +117,7 @@ internal class PageCheck(
 
         fun create(): PageCheck {
             val handler = Handler(Looper.getMainLooper())
-            return PageCheck(::load, Background) { handler.post(it) }
+            return PageCheck(::load, Background, { handler.post(it) }, COMPARE_AFTER_MS)
         }
 
         /** Blocks for up to 16 seconds. */

@@ -37,6 +37,11 @@ const PAGES = {
   "/no-styles": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { "content-security-policy": "default-src 'self'; report-uri /report" } },
   "/no-html": { body: long(`<link rel="stylesheet" href="/slow.css">`), headers: { "content-security-policy-report-only": `${STRICT}; report-uri /report` } },
   "/report": story("Thanks"),
+  // Once its styles are there, a tall menu stands above the story and a bar covers the top.
+  "/read": long(`<link rel="stylesheet" href="/layout.css">`).replace("<body>", `<body><div class="top">News</div>`).replace("</body>",
+    [...Array(30).keys()].map((n) => `<img src="/picture.svg?${n}" class="${n % 7 ? "none" : ""}"><p>Paragraph ${n}: ${"words of the story ".repeat(12)}</p>`).join("") + "</body>"),
+  "/layout.css": slow("text/css", ".top { position: fixed; top: 0; height: 80px; width: 100%; background: #eee } nav { height: 700px } .none { display: none } html { scroll-behavior: smooth }"),
+  "/picture.svg": { body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200"/></svg>`, headers: { "content-type": "image/svg+xml", "cache-control": "max-age=600" } },
   "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
   "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
   "/": HOME,
@@ -442,6 +447,43 @@ describe("in Chromium", { concurrency: 3 }, () => {
       await browser.inWorker("chrome.storage.session.set({ read: [] })");
     }
     assert.equal(words(), 2);
+  });
+
+  const words = (expression) => `(() => { const host = [...document.documentElement.children].find((part) => part.localName === "div");
+    const inside = host && chrome.dom.openOrClosedShadowRoot(host); const main = inside?.querySelector("main"); return ${expression}; })()`;
+
+  test("the line being read stays where it is, below the site's bar, until the reader moves", async (browser) => {
+    await browser.open("/");
+    await until(() => wordsAreOn(browser), "words first to be on");
+    await browser.open("/read");
+    await until(() => browser.inExtension(words("main?.children.length > 20")).catch(() => false), "the words");
+    await browser.inExtension(words("main.scrollTo(0, main.children[9].offsetTop - 200)"));
+    await sleep(300);
+    const before = await browser.inExtension(words("({ text: main.children[9].textContent, y: main.children[9].getBoundingClientRect().top })"));
+    const where = () => browser.evaluate(`[...document.querySelectorAll("p")].find((part) => part.textContent.trim() === ${JSON.stringify(before.text)}).getBoundingClientRect().top`);
+    await until(() => browser.evaluate("![...document.documentElement.children].some((part) => part.localName === 'div')"), "the page");
+    // The one being read is somewhere between that paragraph and the ones just above it.
+    await sleep(400);
+    const after = await where();
+    assert.ok(Math.abs(after - before.y) < 400, `from ${before.y} to ${after}`);
+    await browser.evaluate("document.body.prepend(Object.assign(document.createElement('div'), { style: 'height: 300px' }))");
+    await sleep(300);
+    assert.ok(Math.abs((await where()) - after) < 3, "stays there when something is added above");
+    const session = await browser.connect((target) => target.type === "page");
+    await session.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: 300, y: 300, deltaX: 0, deltaY: 500 });
+    session.socket.close();
+    await sleep(500);
+    assert.ok(Math.abs((await where()) - (after - 500)) < 30, "and moves with the reader");
+
+    // A screen reader and a search in the page scroll without any key or touch that the page could see.
+    await browser.open("/read");
+    await until(() => browser.inExtension(words("main?.children.length > 20")).catch(() => false), "the words");
+    await until(() => browser.evaluate("![...document.documentElement.children].some((part) => part.localName === 'div')"), "the page");
+    await sleep(200);
+    const to = await browser.evaluate("(scrollBy({ top: 700, behavior: 'instant' }), scrollY)");
+    await sleep(500);
+    assert.equal(await browser.evaluate("scrollY"), to, "stays where something else scrolled to");
+    assert.equal(await browser.evaluate("document.documentElement.hasAttribute('style')"), false);
   });
 
   test("leaves pages as they are on a fast connection or when turned off", async (browser) => {

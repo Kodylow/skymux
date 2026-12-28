@@ -11,10 +11,11 @@ pub use abi::{
     skymux_attach_tun, skymux_diagnostics_json, skymux_fix, skymux_fix_step, skymux_fix_stop,
     skymux_fix_traffic, skymux_free_string, skymux_is_page_saved, skymux_last_error,
     skymux_load_next_pages, skymux_network_event, skymux_pack, skymux_pack_change,
-    skymux_pack_json, skymux_pack_stop, skymux_page_times, skymux_record_step, skymux_record_stop,
-    skymux_record_wifi, skymux_remove_saved_page, skymux_save_page, skymux_saved_page_json,
-    skymux_saved_pages_json, skymux_set_direct_sites, skymux_set_metered, skymux_share_learning,
-    skymux_start, skymux_status_json, skymux_stop, skymux_use_dns_servers, skymux_use_fast_names,
+    skymux_pack_json, skymux_pack_stop, skymux_page_times, skymux_prepare, skymux_prepare_stop,
+    skymux_record_step, skymux_record_stop, skymux_record_wifi, skymux_remove_saved_page,
+    skymux_save_page, skymux_saved_page_json, skymux_saved_pages_json, skymux_set_direct_sites,
+    skymux_set_metered, skymux_share_learning, skymux_start, skymux_status_json, skymux_stop,
+    skymux_use_dns_servers, skymux_use_fast_names,
 };
 
 #[cfg(test)]
@@ -251,6 +252,59 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
             assert!(ports.iter().all(|p| accepts_connections(*p)));
         }
+        skymux_stop();
+    }
+
+    #[test]
+    fn a_prepared_engine_carries_on_when_started_and_ends_when_it_is_not() {
+        let _guard = lock_ffi_tests();
+        skymux_stop();
+        let cfg = |http: u16| {
+            // Nothing listens at the relay, which must not matter here.
+            let cfg = serde_json::json!({
+                "relay": "ws://127.0.0.1:9", "allow_insecure_ws": true,
+                "socks_listen": "127.0.0.1:0", "http_listen": format!("127.0.0.1:{http}")
+            });
+            CString::new(cfg.to_string()).unwrap()
+        };
+        let is_running = || {
+            let json = skymux_status_json();
+            unsafe { skymux_free_string(json) };
+            !json.is_null()
+        };
+        let port = {
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            held.local_addr().unwrap().port()
+        };
+        assert_eq!(unsafe { skymux_prepare(std::ptr::null()) }, -1);
+
+        assert_eq!(unsafe { skymux_prepare(cfg(port).as_ptr()) }, 0);
+        assert!(is_running());
+        skymux_prepare_stop();
+        assert!(!is_running());
+
+        assert_eq!(unsafe { skymux_prepare(cfg(port).as_ptr()) }, 0);
+        assert!(accepts_connections(port));
+        // A connection to the proxy survives only if the engine is the same one.
+        let mut app = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        app.set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(unsafe { skymux_start(cfg(port).as_ptr()) }, 0);
+        let kept = std::io::Read::read(&mut app, &mut [0]);
+        assert!(kept.is_err(), "the engine was replaced: {kept:?}");
+        skymux_prepare_stop();
+        assert!(is_running(), "stopped after it was turned on");
+
+        assert_eq!(unsafe { skymux_prepare(cfg(0).as_ptr()) }, 0);
+        assert!(accepts_connections(port), "replaced a running engine");
+        skymux_stop();
+        assert_eq!(unsafe { skymux_prepare(cfg(0).as_ptr()) }, 0);
+        assert_eq!(unsafe { skymux_start(cfg(port).as_ptr()) }, 0);
+        assert!(
+            accepts_connections(port),
+            "kept an engine with another config"
+        );
         skymux_stop();
     }
 
