@@ -39,3 +39,8 @@ externalPort = 80
 deploymentTarget = "vm"
 run = ["./bin/skymux-dev", "replit-run"]
 build = ["bash", "-lc", "source scripts/replit-env.sh && cargo build --release --bin skymux --bin skymux-dev && mkdir -p bin && cp target/release/skymux target/release/skymux-dev bin/"]
+
+[userenv]
+
+[userenv.production]
+SKYMUX_VISITOR_PAGES_PER_DAY = "2000"
