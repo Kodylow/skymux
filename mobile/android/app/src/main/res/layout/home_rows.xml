@@ -59,24 +59,19 @@
         android:background="@drawable/card"
         android:orientation="vertical"
         android:paddingStart="16dp"
-        android:paddingTop="16dp"
+        android:paddingTop="8dp"
         android:paddingEnd="16dp"
         android:paddingBottom="4dp"
         android:visibility="gone">
 
-        <TextView
-            style="@style/Text.Body"
+        <dev.skymux.screens.RowView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="@string/share_ask" />
-
-        <TextView
-            style="@style/Text.Small"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
-            android:text="@string/share_text"
-            android:textColor="@color/sky_ink" />
+            android:layout_marginStart="-16dp"
+            android:layout_marginEnd="-16dp"
+            android:title="@string/share_ask"
+            android:summary="@string/share_summary"
+            app:info="@string/share_text" />
 
         <LinearLayout
             android:layout_width="match_parent"
@@ -106,7 +101,6 @@
             android:layout_height="wrap_content"
             android:icon="@drawable/ic_wifi_alert"
             android:title="@string/fix"
-            android:summary="@string/fix_summary"
             app:opensScreen="true" />
 
         <dev.skymux.screens.RowView
@@ -133,7 +127,6 @@
             android:layout_height="wrap_content"
             android:icon="@drawable/ic_page"
             android:title="@string/express"
-            android:summary="@string/express_summary"
             android:visibility="gone"
             app:opensScreen="true" />
 
@@ -143,15 +136,6 @@
             android:layout_height="wrap_content"
             android:icon="@drawable/ic_globe"
             android:title="@string/browse"
-            android:summary="@string/browse_summary"
-            app:opensScreen="true" />
-
-        <dev.skymux.screens.RowView
-            android:id="@+id/record_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:icon="@drawable/ic_record"
-            android:title="@string/record_wifi"
             app:opensScreen="true" />
 
         <dev.skymux.screens.RowView

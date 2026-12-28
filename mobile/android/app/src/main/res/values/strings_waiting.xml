@@ -9,9 +9,9 @@
     <string name="kept_any">SkyMux loads this page once you\'re online, and tells you when it\'s here.</string>
     <string name="kept_cancel">Don\'t load it</string>
     <string name="keep_always">Do this for every page</string>
-    <string name="keep_always_text">For pages and searches in this browser that don\'t open while you\'re offline. Your server can read them.</string>
+    <string name="keep_always_text">Pages and searches that don\'t open while you\'re offline. Your server can read them.</string>
     <string name="kept_mobile">Use mobile data too</string>
-    <string name="kept_mobile_text">Otherwise waiting pages load on Wi‑Fi only. Never while roaming.</string>
+    <string name="kept_mobile_text">Never while roaming</string>
     <string name="kept_waiting_wifi">Loads once you\'re on Wi‑Fi</string>
     <string name="open_saved_copy">Open the copy on this phone</string>
     <string name="waiting_pages">Saved and waiting pages</string>

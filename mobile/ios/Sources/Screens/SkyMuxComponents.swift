@@ -79,6 +79,38 @@ struct SkyMuxRow<Trailing: View>: View {
     }
 }
 
+/// What a person decides on, and a button that shows the rest, because a phone has no tooltips.
+struct SkyMuxNote: View {
+    let text: String
+    /// The name of the setting, for VoiceOver.
+    let about: String
+    let more: String
+    @State private var isOpen = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(text)
+                Spacer(minLength: 0)
+                Button {
+                    isOpen.toggle()
+                } label: {
+                    Image(systemName: "info.circle").font(.body).skyMuxTapTarget()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("About “\(about)”")
+                .accessibilityValue(isOpen ? "Open" : "Closed")
+            }
+            if isOpen {
+                Text(more)
+            }
+        }
+        .font(.subheadline)
+        .foregroundColor(SkyColor.inkMuted)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// A label and its value, side by side until the text is too large for that.
 struct SkyMuxValueLine: View {
     let title: String

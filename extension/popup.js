@@ -29,12 +29,12 @@ async function show(site, running) {
   $("screens").checked = savedScreens;
   $("finish").checked = finishDownloads;
   $("about").textContent = !on
-    ? "Turn on to load the page you may open next while you read."
+    ? "Turn on to load pages you may open next."
     : !running
       ? "Waiting for SkyMux. Turn it on to start."
       : site && !siteOn
         ? "Off for this site."
-        : "While you read, SkyMux loads pages you may open next. On slow Wi-Fi, only the words of most.";
+        : "Loads pages you may open next.";
   $("hold-videos").checked = holdVideos;
   $("site-row").hidden = !site || !(on || wordsFirst || savedScreens || holdVideos);
   $("site").textContent = site ? `On ${site}` : "";

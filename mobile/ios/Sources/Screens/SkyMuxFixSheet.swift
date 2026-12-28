@@ -19,8 +19,8 @@ struct SkyMuxFixSheet: View {
         SkyMuxSheet(title: "Fix slow internet", onClose: { onClose(nil) }) {
             switch checkup.state {
             case .idle:
-                sentence("Finds out what slows you down: the Wi‑Fi, the router, the provider or something else. Then SkyMux tries a fix and shows whether it helped. It takes about half a minute and uses up to 60 MB.")
-                muted("iPhone may ask whether SkyMux can find devices on your local network. SkyMux only talks to your router, to tell the Wi‑Fi from the line behind it.")
+                sentence("Finds the cause, then tries a fix. Takes about half a minute and up to 60 MB.")
+                muted("iPhone may ask to find devices on your local network. SkyMux only talks to your router.")
                 start("Find the cause")
             case .left:
                 sentence("The check stopped because you left this screen. Start again, and keep SkyMux open.")

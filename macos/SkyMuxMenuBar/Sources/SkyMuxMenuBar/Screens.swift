@@ -110,9 +110,10 @@ struct MainPage: View {
     private var offersBoost: Bool { model.state == .slow }
 
     private var shareQuestion: some View {
-        MessageView(text: "Help make SkyMux faster for everyone? \(sharingText)", tone: .accent) {
+        MessageView(text: "Help make SkyMux faster for everyone? \(sharingSummary)", tone: .accent) {
             Button("Help") { model.chooseSharing(true) }
             Button("No thanks") { model.chooseSharing(false) }
+            Button("More") { model.page = .settings }.help(sharingText)
         }
         .buttonStyle(TextButtonStyle())
     }
@@ -173,7 +174,7 @@ struct MainPage: View {
             .padding(.vertical, 8)
         } else {
             RowButton(
-                icon: "bolt.fill", title: "Get Boost", detail: "For slow \(wifi)",
+                icon: "bolt.fill", title: "Get Boost", detail: "Optional, for slow \(wifi)",
                 action: { model.page = .getBoost }
             ) { Chevron() }
         }
@@ -182,14 +183,14 @@ struct MainPage: View {
     private var expressRow: some View {
         RowButton(
             icon: "hare", title: "Open a page in Express",
-            detail: "A small copy of the page, and the text of stories it links to. Your Boost server can read them.",
+            detail: "Your Boost server can read it.",
             action: model.openExpress
         ) { Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true) }
         .accessibilityHint("Opens in your browser")
     }
 
     private var savedPagesRow: some View {
-        RowButton(icon: "bookmark", title: "Saved pages", detail: "Open without internet.", action: model.openExpress) {
+        RowButton(icon: "bookmark", title: "Saved pages", action: model.openExpress) {
             Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true)
         }
         .accessibilityHint("Opens in your browser")
@@ -224,13 +225,13 @@ struct GetBoostPage: View {
 
     var body: some View {
         SubPage(title: "Get Boost", back: { model.page = .main }) {
-            Text("Sends your traffic over several connections at once. It helps most on slow satellite \(wifi).")
+            Text("Several connections at once, for slow satellite \(wifi).")
                 .fixedSize(horizontal: false, vertical: true)
             VStack(spacing: 8) {
-                Button("Flight Pass · $4.99", action: model.buyPass)
+                Button("Flight Pass · 24 hours · $4.99", action: model.buyPass)
                     .buttonStyle(MainButtonStyle())
                     .keyboardShortcut(.defaultAction)
-                Button("Monthly · $14.99", action: model.buyPass)
+                Button("Monthly · $14.99 a month", action: model.buyPass)
                     .buttonStyle(QuietButtonStyle())
                 Button("Use your own server, free") { model.page = .ownServer }
                     .buttonStyle(QuietButtonStyle())
@@ -240,7 +241,7 @@ struct GetBoostPage: View {
                 }
             }
             SetupProblem(model: model)
-            Text("A Flight Pass lasts 24 hours. No account needed.")
+            Text("No account needed.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("I have a pass code") { model.page = .passCode }.buttonStyle(TextButtonStyle())
@@ -357,7 +358,8 @@ struct DetailsPage: View {
     }
 }
 
-/// Said where people are asked and beside the switch.
+/// Said where people are asked and beside the switch. The long one opens from the info button.
+private let sharingSummary = "Sends speed results to the server. Never which sites you visit or where you are."
 private let sharingText = "While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. After a check of a slow connection, it also tells the server what was slow and whether a fix helped. Never which sites you visit or where you are."
 
 struct SettingsPage: View {
@@ -381,9 +383,7 @@ struct SettingsPage: View {
                 Toggle("Help make SkyMux faster", isOn: Binding(
                     get: { model.sharesLearning == true }, set: model.chooseSharing
                 ))
-                Text(sharingText)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Note(text: sharingSummary, about: "Help make SkyMux faster", more: sharingText)
             }
             Button("Add SkyMux to Chrome or Edge", action: model.openExtensionPage)
                 .buttonStyle(TextButtonStyle())
@@ -393,14 +393,17 @@ struct SettingsPage: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if model.boostServer != nil {
                         Toggle("Use Boost for nearby sites too", isOn: $model.alwaysRelay)
-                        Text("Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your Mac's internet address, and the \(wifi) can see which sites you open. Turn this on to send them through Boost. While the server can't be reached, every site opens directly. Applies the next time you turn SkyMux on.")
-                            .font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                        Note(
+                            text: "Off is faster, but sites may see your Mac's internet address.",
+                            about: "Use Boost for nearby sites too",
+                            more: "Sites closer to you than the server open directly, because that is faster. SkyMux tries most sites directly to find those, so any site may see your Mac's internet address, and the \(wifi) can see which sites you open. Turn this on to send them through Boost. While the server can't be reached, every site opens directly. Applies the next time you turn SkyMux on."
+                        )
                     }
                     Toggle("Faster website lookup", isOn: $model.fastNames)
-                    Text("\(fastNamesText) Applies the next time you turn SkyMux on.")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Note(
+                        text: fastNamesSummary, about: "Faster website lookup",
+                        more: "\(fastNamesText) Applies the next time you turn SkyMux on."
+                    )
                     Toggle("Use SkyMux for this Mac's traffic", isOn: $model.managesNetworkSettings)
                     if !model.managesNetworkSettings {
                         Text("Set each app's proxy yourself. SOCKS5 127.0.0.1:\(port(model.helper.ports.socks)), HTTP 127.0.0.1:\(port(model.helper.ports.http)). Applies the next time you turn SkyMux on.")

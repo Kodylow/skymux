@@ -1,11 +1,13 @@
 package dev.skymux.screens
 
+import android.app.AlertDialog
 import android.content.Context
 import android.graphics.drawable.Drawable
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -27,8 +29,8 @@ class ColumnView @JvmOverloads constructor(context: Context, attrs: AttributeSet
 }
 
 /**
- * One line of a card: icon, title, optional second line, and whatever control the layout puts
- * inside it. It has no fixed height, so it grows with the text size.
+ * One line of a card: icon, title, optional second line, a button that explains more, and whatever
+ * control the layout puts inside it. It has no fixed height, so it grows with the text size.
  */
 class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
     LinearLayout(context, attrs) {
@@ -36,6 +38,7 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
     private val titleView: TextView
     private val summaryView: TextView
     private val arrow: ImageView
+    private val infoButton: ImageButton
 
     var summary: CharSequence?
         get() = summaryView.text
@@ -44,6 +47,13 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
     var opensScreen: Boolean
         get() = arrow.visibility == View.VISIBLE
         set(value) = arrow.show(value)
+
+    /** The full explanation, for the few who want it. The row itself says what people decide on. */
+    var info: CharSequence? = null
+        set(value) {
+            field = value
+            infoButton.show(!value.isNullOrEmpty())
+        }
 
     init {
         orientation = HORIZONTAL
@@ -67,6 +77,13 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
             texts.addView(titleView)
             texts.addView(summaryView)
             addView(texts, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(12) })
+            infoButton = ImageButton(context).apply {
+                setImageResource(R.drawable.ic_info)
+                setColorFilter(context.getColor(R.color.sky_ink_muted))
+                setBackgroundResource(context.themeResource(android.R.attr.selectableItemBackgroundBorderless))
+                setOnClickListener { showInfo() }
+            }
+            addView(infoButton, LayoutParams(context.dp(48), context.dp(48)).apply { marginEnd = context.dp(8) })
             arrow = ImageView(context).apply {
                 setImageResource(R.drawable.ic_chevron)
                 setColorFilter(context.getColor(R.color.sky_ink_muted))
@@ -75,6 +92,8 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
             addView(arrow)
             summary = a.getText(R.styleable.RowView_android_summary)
             opensScreen = a.getBoolean(R.styleable.RowView_opensScreen, false)
+            info = a.getText(R.styleable.RowView_info)
+            infoButton.contentDescription = context.getString(R.string.about_row, titleView.text)
         } finally {
             a.recycle()
         }
@@ -84,6 +103,14 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
 
     fun setTitle(text: CharSequence) {
         titleView.text = text
+    }
+
+    private fun showInfo() {
+        AlertDialog.Builder(context)
+            .setTitle(titleView.text)
+            .setMessage(info)
+            .setPositiveButton(R.string.close, null)
+            .show()
     }
 
     private fun addIcon(icon: Drawable) {

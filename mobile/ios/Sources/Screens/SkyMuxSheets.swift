@@ -29,7 +29,7 @@ struct SkyMuxServerSheet: View {
 
     var body: some View {
         SkyMuxSheet(title: "Connect your server", onClose: { model.isConnectingServer = false }) {
-            Text("Boost sends this iPhone's web traffic through the server you enter. Only use one you trust.")
+            Text("Run skymux pair on your server to get a code.")
 
             field("Server address") {
                 TextField("relay.example.com", text: $model.serverHost)
@@ -44,7 +44,7 @@ struct SkyMuxServerSheet: View {
                     .font(.title3.monospacedDigit())
                     .modifier(SkyMuxPlainTyping(keyboard: .digits))
             }
-            Text("Run skymux pair on your server to get a code. It lasts 5 minutes. iOS may ask to add a VPN when you connect.")
+            Text("Your web traffic goes through this server, so only use one you trust. iOS may ask to add a VPN.")
                 .font(.subheadline)
                 .foregroundColor(SkyColor.inkMuted)
 
@@ -154,13 +154,12 @@ struct SkyMuxSettingsSheet: View {
     }
 
     private var sharing: some View {
-        Toggle(isOn: Binding(get: { model.sharesLearning == true }, set: { model.chooseSharing($0) })) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Help make SkyMux faster")
-                Text(SkyMuxSharing.text)
-                    .font(.subheadline)
-                    .foregroundColor(SkyColor.inkMuted)
-            }
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(
+                "Help make SkyMux faster",
+                isOn: Binding(get: { model.sharesLearning == true }, set: { model.chooseSharing($0) })
+            )
+            SkyMuxNote(text: SkyMuxSharing.summary, about: "Help make SkyMux faster", more: SkyMuxSharing.text)
         }
         .modifier(SkyMuxCard())
     }
@@ -176,7 +175,7 @@ struct SkyMuxSettingsSheet: View {
                 SkyMuxRowLabel(
                     icon: "ladybug",
                     title: "Report a problem",
-                    subtitle: "Share connection details. You choose who gets them."
+                    subtitle: "You choose who gets it."
                 )
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -191,13 +190,16 @@ struct SkyMuxSettingsSheet: View {
 
     private var advanced: some View {
         DisclosureGroup("Advanced", isExpanded: $isAdvancedOpen) {
-            Toggle(isOn: Binding(get: { model.alwaysRelay }, set: { model.setAlwaysRelay($0) })) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Use Boost for nearby sites too")
-                    Text("Keep this on so that downloads and other connections survive a change between Wi‑Fi and mobile data. Off, sites closer to you than the server open directly. That can be faster on ordinary Wi‑Fi, but those connections break when you change network. SkyMux then tries most sites directly to find the closer ones, so any site may see your iPhone's internet address, and the Wi‑Fi can see which sites you open. While Boost can't be reached, sites open directly either way.")
-                        .font(.subheadline)
-                        .foregroundColor(SkyColor.inkMuted)
-                }
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(
+                    "Use Boost for nearby sites too",
+                    isOn: Binding(get: { model.alwaysRelay }, set: { model.setAlwaysRelay($0) })
+                )
+                SkyMuxNote(
+                    text: "Off can be faster, but sites may see your iPhone's internet address.",
+                    about: "Use Boost for nearby sites too",
+                    more: "Keep this on so that downloads and other connections survive a change between Wi‑Fi and mobile data. Off, sites closer to you than the server open directly. That can be faster on ordinary Wi‑Fi, but those connections break when you change network. SkyMux then tries most sites directly to find the closer ones, so any site may see your iPhone's internet address, and the Wi‑Fi can see which sites you open. While Boost can't be reached, sites open directly either way."
+                )
             }
             .padding(.top, 12)
         }
@@ -286,6 +288,8 @@ private struct SkyMuxPrivacyLink: View {
 
 /// Said where people are asked and beside the switch.
 enum SkyMuxSharing {
+    /// The part people decide on. `text` opens from the info button.
+    static let summary = "Sends speed results to the server. Never which sites you visit or where you are."
     static let text = "While you browse with Boost, SkyMux compares two ways of sending and tells the server which was faster, and roughly how fast your network is. Never which sites you visit or where you are."
 }
 

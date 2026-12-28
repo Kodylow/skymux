@@ -27,11 +27,19 @@ import kotlin.math.roundToInt
 class FixActivity : Page() {
     private val main = Handler(Looper.getMainLooper())
     private val poll = Runnable { showStep() }
+    private var showsNumbers = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setPage(R.layout.activity_fix, R.string.fix)
         if (savedInstanceState == null) WifiFix.forget()
+        onTap(R.id.numbers_toggle) { showNumbers(!showsNumbers) }
+        showNumbers(savedInstanceState?.getBoolean(KEY_NUMBERS) ?: false)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_NUMBERS, showsNumbers)
     }
 
     override fun onStart() {
@@ -118,6 +126,13 @@ class FixActivity : Page() {
         }
     }
 
+    private fun showNumbers(show: Boolean) {
+        showsNumbers = show
+        findViewById<Button>(R.id.numbers_toggle)
+            .setText(if (show) R.string.fix_hide_numbers else R.string.fix_show_numbers)
+        findViewById<View>(R.id.numbers).show(show)
+    }
+
     private fun card(cause: SlowCause): View {
         val view = layoutInflater.inflate(R.layout.fix_cause, findViewById(R.id.causes), false) as LinearLayout
         view.findViewById<TextView>(R.id.title).text = cause.title
@@ -175,7 +190,7 @@ class FixActivity : Page() {
         }
         findViewById<TextView>(R.id.action_note).setTextOrHide(
             when (label) {
-                R.string.fix_use_fast_names -> getString(R.string.fast_names_text)
+                R.string.fix_use_fast_names -> getString(R.string.fast_names_summary)
                 R.string.get_boost -> getString(R.string.fix_boost_may_help)
                 else -> null
             },
@@ -211,6 +226,7 @@ class FixActivity : Page() {
         NumberFormat.getInstance().apply { maximumFractionDigits = 1 }.format(value)
 
     private companion object {
+        const val KEY_NUMBERS = "numbers"
         const val POLL_MS = 300L
         const val SHORTEST = 0.01
 

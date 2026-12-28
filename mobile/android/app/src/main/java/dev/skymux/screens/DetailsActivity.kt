@@ -22,6 +22,7 @@ class DetailsActivity : Page() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setPage(R.layout.activity_details, R.string.details)
+        onTap(R.id.record_row) { open(RecordActivity::class.java) }
         onTap(R.id.report) { open(ReportActivity::class.java) }
         onTap(R.id.privacy) { openWeb(PRIVACY_URL) }
     }
@@ -47,13 +48,18 @@ class DetailsActivity : Page() {
         }
     }
 
+    /** What went wrong first, then what describes the connection now, then the counters. */
     private fun rows(s: EngineStatus?): List<Pair<Int, String>> = buildList {
+        VpnState.lastError?.let { add(R.string.detail_error to it) }
         if (s != null) {
             if (!s.direct) add(R.string.detail_connections to getString(R.string.detail_of, s.healthy, s.target))
             add(
                 R.string.detail_delay to
                     if (s.delayMs > 0) getString(R.string.milliseconds, s.delayMs.roundToInt()) else getString(R.string.detail_none),
             )
+            add(R.string.detail_received to Formatter.formatShortFileSize(this@DetailsActivity, s.receivedBytes))
+            add(R.string.detail_sent to Formatter.formatShortFileSize(this@DetailsActivity, s.sentBytes))
+            if (!s.direct) savedServerName(this@DetailsActivity)?.let { add(R.string.detail_server to it) }
             add(R.string.detail_backup to number(s.backupWins))
             if (s.direct) {
                 add(R.string.detail_lookups to number(s.lookupsSaved))
@@ -61,11 +67,7 @@ class DetailsActivity : Page() {
                 add(R.string.detail_stuck to number(s.stuckReplaced))
             }
             add(R.string.detail_opened to number(s.opened))
-            add(R.string.detail_sent to Formatter.formatShortFileSize(this@DetailsActivity, s.sentBytes))
-            add(R.string.detail_received to Formatter.formatShortFileSize(this@DetailsActivity, s.receivedBytes))
-            if (!s.direct) savedServerName(this@DetailsActivity)?.let { add(R.string.detail_server to it) }
         }
-        VpnState.lastError?.let { add(R.string.detail_error to it) }
     }
 
     private fun show(rows: List<Pair<Int, String>>) {

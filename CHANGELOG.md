@@ -13,6 +13,11 @@ command-line options, the relay protocol or the C interface; a patch version won
   browser extension, a button gives a little while you press it. If your device is set to reduce
   motion, the website, iPhone, Mac and extension dim it instead.
 - On iPhone and Android, buttons and messages ease in when SkyMux changes state, instead of jumping.
+- **Screens say less.** The apps and the extension show what you need to decide, and keep the rest one
+  tap away: an info button in Settings, "Show the numbers" after a check on Android, and "More options"
+  in the extension's menu.
+- On Android, "Record this Wi-Fi" moved from the home screen to Details, and "Use Boost for nearby sites
+  too" moved to Advanced in Settings.
 - The extension's menu says which site its last switch is for, and opens without its switches moving.
 
 ### Fixed

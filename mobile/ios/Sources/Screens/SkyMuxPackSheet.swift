@@ -38,17 +38,17 @@ struct SkyMuxPackSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             toggle(
                 "Pack for me",
-                "Keeps saved pages current on good Wi‑Fi while SkyMux is on with Boost. Your server loads them and can read them.",
+                "Keeps saved pages current while Boost is on. Your server can read them.",
                 \.isOn
             )
             if list.choices.isOn {
                 toggle("Stories your pages link to", "Up to 12 from each page", \.links)
                 toggle(
                     "Sites you open often",
-                    "Counts the days you open a site in Express. That stays on this iPhone.",
+                    "SkyMux counts your Express visits, only on this iPhone.",
                     \.sites
                 )
-                toggle("Use mobile data", "Otherwise SkyMux waits for Wi‑Fi", \.mobileData)
+                toggle("Use mobile data", nil, \.mobileData)
                 state(list)
                     .font(.subheadline)
                     .foregroundColor(SkyColor.inkMuted)
@@ -59,7 +59,7 @@ struct SkyMuxPackSheet: View {
     }
 
     private func toggle(
-        _ title: String, _ text: String, _ choice: WritableKeyPath<SkyMuxPackChoices, Bool>
+        _ title: String, _ text: String?, _ choice: WritableKeyPath<SkyMuxPackChoices, Bool>
     ) -> some View {
         let isOn = Binding(
             get: { list?.choices[keyPath: choice] ?? false },
@@ -72,9 +72,11 @@ struct SkyMuxPackSheet: View {
         return Toggle(isOn: isOn) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                Text(text)
-                    .font(.subheadline)
-                    .foregroundColor(SkyColor.inkMuted)
+                if let text = text {
+                    Text(text)
+                        .font(.subheadline)
+                        .foregroundColor(SkyColor.inkMuted)
+                }
             }
             .fixedSize(horizontal: false, vertical: true)
         }
