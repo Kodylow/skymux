@@ -2,6 +2,7 @@
 import { findTrouble } from "./faults.js";
 
 const LOOK_AGAIN_MS = 2000;
+const HIDDEN_MS = 15_000; // Someone who went to another tab still finds the page there later.
 // Goes around SkyMux, and a network that wants a sign-in answers it with its own page.
 const SIGN_IN_PAGE = "http://connectivitycheck.gstatic.com/generate_204";
 
@@ -54,13 +55,15 @@ const first = about.get("trouble");
 show(first);
 if (returns && first !== "none") {
   while (true) {
-    if (document.hidden) await new Promise((done) => document.addEventListener("visibilitychange", done, { once: true }));
     const trouble = await findTrouble();
     if (trouble === "none") {
       await open();
       break;
     }
     if (trouble) show(trouble);
-    await new Promise((done) => setTimeout(done, trouble ? LOOK_AGAIN_MS : 2 * LOOK_AGAIN_MS));
+    await new Promise((done) => {
+      setTimeout(done, document.hidden ? HIDDEN_MS : LOOK_AGAIN_MS);
+      document.addEventListener("visibilitychange", done, { once: true });
+    });
   }
 }
