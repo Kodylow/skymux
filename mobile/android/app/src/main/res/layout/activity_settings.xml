@@ -8,46 +8,38 @@
             android:id="@+id/boost_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:icon="@drawable/ic_bolt"
             android:title="@string/get_boost"
             android:summary="@string/boost_for_slow"
             app:opensScreen="true" />
 
         <dev.skymux.screens.RowView
-            android:id="@+id/direct_row"
+            android:id="@+id/flights_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/direct_sites" />
+            android:title="@string/on_flights" />
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/mobile_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/mobile"
+            app:info="@string/mobile_text">
+
+            <Switch
+                android:id="@+id/mobile_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/mobile"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.screens.RowView>
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/mobile_limit_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/mobile_limit" />
     </LinearLayout>
-
-    <TextView
-        style="@style/Text.Title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:layout_marginBottom="12dp"
-        android:accessibilityHeading="true"
-        android:text="@string/on_flights" />
-
-    <RadioGroup
-        android:id="@+id/flights"
-        style="@style/Card">
-
-            <RadioButton
-                android:id="@+id/flights_off"
-                style="@style/Choice"
-                android:text="@string/flights_off" />
-
-            <RadioButton
-                android:id="@+id/flights_ask"
-                style="@style/Choice"
-                android:text="@string/flights_ask" />
-
-            <RadioButton
-                android:id="@+id/flights_auto"
-                style="@style/Choice"
-                android:text="@string/flights_auto" />
-    </RadioGroup>
 
     <LinearLayout
         android:id="@+id/notifications_blocked"
@@ -77,84 +69,23 @@
             android:text="@string/notifications_allow" />
     </LinearLayout>
 
-    <TextView
-        android:id="@+id/mobile_title"
-        style="@style/Text.Title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:layout_marginBottom="12dp"
-        android:accessibilityHeading="true"
-        android:text="@string/mobile_title" />
-
-    <LinearLayout
-        android:id="@+id/mobile_card"
-        style="@style/Card">
-
-        <dev.skymux.screens.RowView
-            android:id="@+id/mobile_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:title="@string/mobile"
-            app:info="@string/mobile_text">
-
-            <Switch
-                android:id="@+id/mobile_switch"
-                style="@style/SwitchSmall"
-                android:contentDescription="@string/mobile"
-                android:saveEnabled="false"
-                android:textOff="@string/turn_off"
-                android:textOn="@string/turn_on" />
-        </dev.skymux.screens.RowView>
-
-        <dev.skymux.screens.RowView
-            android:id="@+id/mobile_limit_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:title="@string/mobile_limit" />
-    </LinearLayout>
-
-    <TextView
-        style="@style/Text.Title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:layout_marginBottom="12dp"
-        android:accessibilityHeading="true"
-        android:text="@string/help" />
-
-    <LinearLayout style="@style/Card">
+    <LinearLayout 
+        style="@style/Card"
+        android:layout_marginTop="16dp">
 
         <dev.skymux.screens.RowView
             android:id="@+id/report_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:icon="@drawable/ic_bug"
             android:title="@string/report_problem"
             app:opensScreen="true" />
 
         <dev.skymux.screens.RowView
-            android:id="@+id/phone_test_row"
+            android:id="@+id/details_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/phone_test"
+            android:title="@string/details"
             app:opensScreen="true" />
-
-        <dev.skymux.screens.RowView
-            android:id="@+id/shake_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:title="@string/shake"
-            android:summary="@string/shake_text">
-
-            <Switch
-                android:id="@+id/shake_switch"
-                style="@style/SwitchSmall"
-                android:contentDescription="@string/shake"
-                android:saveEnabled="false"
-                android:textOff="@string/turn_off"
-                android:textOn="@string/turn_on" />
-        </dev.skymux.screens.RowView>
 
         <dev.skymux.screens.RowView
             android:id="@+id/share_row"
@@ -174,16 +105,22 @@
         </dev.skymux.screens.RowView>
     </LinearLayout>
 
-    <TextView
-        style="@style/Text.Title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="32dp"
-        android:layout_marginBottom="12dp"
-        android:accessibilityHeading="true"
-        android:text="@string/advanced" />
+    <Button
+        android:id="@+id/advanced_toggle"
+        style="@style/Button.Text"
+        android:layout_width="wrap_content"
+        android:layout_marginTop="8dp"
+        android:layout_marginStart="-4dp" />
 
-    <LinearLayout style="@style/Card">
+    <LinearLayout 
+        android:id="@+id/advanced"
+        style="@style/Card">
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/direct_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/direct_sites" />
 
         <dev.skymux.screens.RowView
             android:id="@+id/always_row"
@@ -222,7 +159,7 @@
     <Button
         android:id="@+id/privacy"
         style="@style/Button.Text"
-        android:layout_marginTop="24dp"
+        android:layout_marginTop="16dp"
         android:text="@string/privacy_policy" />
 
     <TextView

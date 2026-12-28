@@ -13,7 +13,7 @@ import dev.skymux.state.Engine
 import dev.skymux.state.savedServerName
 import kotlin.math.roundToInt
 
-/** The numbers behind the main screen, for the curious and for fault finding. */
+/** The numbers behind the main screen and the tests, for the curious and for fault finding. */
 class DetailsActivity : Page() {
     private val main = Handler(Looper.getMainLooper())
     private val poll = Runnable { refresh() }
@@ -23,8 +23,7 @@ class DetailsActivity : Page() {
         super.onCreate(savedInstanceState)
         setPage(R.layout.activity_details, R.string.details)
         onTap(R.id.record_row) { open(RecordActivity::class.java) }
-        onTap(R.id.report) { open(ReportActivity::class.java) }
-        onTap(R.id.privacy) { openWeb(PRIVACY_URL) }
+        onTap(R.id.phone_test_row) { open(PhoneTestActivity::class.java) }
     }
 
     override fun onStart() {
@@ -66,7 +65,6 @@ class DetailsActivity : Page() {
             } else {
                 add(R.string.detail_stuck to number(s.stuckReplaced))
             }
-            add(R.string.detail_opened to number(s.opened))
         }
     }
 

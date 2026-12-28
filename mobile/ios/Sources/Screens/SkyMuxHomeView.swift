@@ -46,13 +46,9 @@ public struct SkyMuxHomeView: View {
                     if model.state == .boost && model.offersExpress {
                         expressRow
                     }
-                    if model.savedPages.contains(where: { !$0.isPacked }) {
-                        SkyMuxSavedPagesRow(model: model)
+                    if model.offersPacking || !model.savedPages.isEmpty {
+                        SkyMuxSavedPagesRow(model: model, isOpen: $isShowingPacking)
                     }
-                    if model.offersPacking {
-                        SkyMuxPackRow(model: model, isOpen: $isShowingPacking)
-                    }
-                    SkyMuxDetailsRow(model: model)
                 }
                 .animation(stateChange, value: model.state)
             }
@@ -278,38 +274,21 @@ public struct SkyMuxHomeView: View {
 
 private struct SkyMuxSavedPagesRow: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
-    @State private var isOpen = false
-
-    var body: some View {
-        DisclosureGroup(isExpanded: $isOpen) {
-            VStack(alignment: .leading, spacing: 12) {
-                SkyMuxSavedPageList(model: model, pages: model.savedPages.filter { !$0.isPacked })
-            }
-            .padding(.top, 12)
-        } label: {
-            SkyMuxRowLabel(icon: "bookmark", title: "Saved pages")
-                .foregroundColor(SkyColor.ink)
-        }
-        .modifier(SkyMuxCard())
-    }
-}
-
-private struct SkyMuxPackRow: View {
-    @ObservedObject var model: SkyMuxCompanionViewModel
     @Binding var isOpen: Bool
 
-    /// Only while there is something to report.
-    private var subtitle: String? {
-        guard model.packList?.choices.isOn == true else { return nil }
-        let count = model.savedPages.filter(\.isPacked).count
-        return count == 1 ? "On · 1 page packed" : "On · \(count) pages packed"
+    private var subtitle: String {
+        switch model.savedPages.count {
+        case 0: return "Pack before a flight"
+        case 1: return "1 page"
+        case let count: return "\(count) pages"
+        }
     }
 
     var body: some View {
         Button {
             isOpen = true
         } label: {
-            SkyMuxRow(icon: "suitcase", title: "Pack before a flight", subtitle: subtitle) {
+            SkyMuxRow(icon: "bookmark", title: "Saved pages", subtitle: subtitle) {
                 Image(systemName: "chevron.right")
                     .foregroundColor(SkyColor.inkMuted)
                     .accessibilityHidden(true)
@@ -319,51 +298,6 @@ private struct SkyMuxPackRow: View {
         .sheet(isPresented: $isOpen) {
             SkyMuxPackSheet(model: model) { isOpen = false }
         }
-    }
-}
-
-// MARK: - Details
-
-private struct SkyMuxDetailsRow: View {
-    @ObservedObject var model: SkyMuxCompanionViewModel
-    @State private var isOpen = false
-
-    var body: some View {
-        if model.engine != nil || model.lastFailureDetail != nil {
-            DisclosureGroup(isExpanded: $isOpen) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let engine = model.engine {
-                        engineLines(engine)
-                    }
-                    if let detail = model.lastFailureDetail {
-                        SkyMuxValueLine(title: "Last problem", value: detail)
-                    }
-                }
-                .padding(.top, 12)
-            } label: {
-                SkyMuxRowLabel(icon: "list.bullet", title: "Details")
-                    .foregroundColor(SkyColor.ink)
-            }
-            .modifier(SkyMuxCard())
-        }
-    }
-
-    @ViewBuilder
-    private func engineLines(_ engine: SkyMuxEngineStatus) -> some View {
-        if model.isBoostOn {
-            SkyMuxValueLine(title: "Connections", value: "\(engine.healthyCarriers) of \(engine.targetCarriers)")
-        }
-        SkyMuxValueLine(title: "Delay", value: "\(Int(engine.avgRttMs.rounded())) ms")
-        SkyMuxValueLine(title: "Backup connection answered first", value: "\(engine.hedgedFailovers)")
-        if let replaced = engine.blackholeEvictions {
-            SkyMuxValueLine(title: "Stuck connections replaced", value: "\(replaced)")
-        }
-        SkyMuxValueLine(title: "Received", value: byteCount(engine.bytesRx))
-        SkyMuxValueLine(title: "Sent", value: byteCount(engine.bytesTx))
-    }
-
-    private func byteCount(_ bytes: Int) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
 

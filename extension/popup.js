@@ -39,9 +39,7 @@ async function show(site, running) {
   $("site-row").hidden = !site || !(on || wordsFirst || savedScreens || holdVideos);
   $("site").textContent = site ? `On ${site}` : "";
   $("site-on").checked = siteOn;
-  $("loaded").textContent = today.loaded;
-  $("opened").textContent = today.opened;
-  $("data").textContent = size(today.bytes);
+  $("today").textContent = `Today: opened ${today.opened} of ${today.loaded} loaded ahead, used ${size(today.bytes)}`;
 }
 
 /** Express needs a server. */

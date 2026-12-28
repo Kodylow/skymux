@@ -101,6 +101,7 @@ struct SkyMuxSettingsSheet: View {
             if model.savedConfig != nil {
                 advanced
             }
+            SkyMuxDetailsRow(model: model)
             SkyMuxPrivacyLink()
             Text("SkyMux \(Self.version)")
                 .font(.subheadline)
@@ -209,6 +210,50 @@ struct SkyMuxSettingsSheet: View {
 
     private static var version: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+    }
+}
+
+/// The numbers behind the main screen, while there are any.
+private struct SkyMuxDetailsRow: View {
+    @ObservedObject var model: SkyMuxCompanionViewModel
+    @State private var isOpen = false
+
+    var body: some View {
+        if model.engine != nil || model.lastFailureDetail != nil {
+            DisclosureGroup(isExpanded: $isOpen) {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let engine = model.engine {
+                        engineLines(engine)
+                    }
+                    if let detail = model.lastFailureDetail {
+                        SkyMuxValueLine(title: "Last problem", value: detail)
+                    }
+                }
+                .padding(.top, 12)
+            } label: {
+                SkyMuxRowLabel(icon: "list.bullet", title: "Details")
+                    .foregroundColor(SkyColor.ink)
+            }
+            .modifier(SkyMuxCard())
+        }
+    }
+
+    @ViewBuilder
+    private func engineLines(_ engine: SkyMuxEngineStatus) -> some View {
+        if model.isBoostOn {
+            SkyMuxValueLine(title: "Connections", value: "\(engine.healthyCarriers) of \(engine.targetCarriers)")
+        }
+        SkyMuxValueLine(title: "Delay", value: "\(Int(engine.avgRttMs.rounded())) ms")
+        SkyMuxValueLine(title: "Backup connection answered first", value: "\(engine.hedgedFailovers)")
+        if let replaced = engine.blackholeEvictions {
+            SkyMuxValueLine(title: "Stuck connections replaced", value: "\(replaced)")
+        }
+        SkyMuxValueLine(title: "Received", value: byteCount(engine.bytesRx))
+        SkyMuxValueLine(title: "Sent", value: byteCount(engine.bytesTx))
+    }
+
+    private func byteCount(_ bytes: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 }
 

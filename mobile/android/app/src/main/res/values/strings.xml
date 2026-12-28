@@ -125,8 +125,9 @@
     <string name="next_pages">Load the next stories while I read</string>
     <string name="next_pages_summary">Your server can read them. Only on Wi‑Fi.</string>
     <string name="next_pages_text">The words of up to 12 stories an Express page links to, so a tap shows them at once. Your server can read them. Only on Wi‑Fi.</string>
-    <string name="pack_title">Pack before a flight</string>
-    <string name="pack">Pack for me</string>
+    <string name="pack">Pack before a flight</string>
+    <string name="pack_show">Choose what to pack</string>
+    <string name="pack_hide">Hide these choices</string>
     <string name="pack_summary">Keeps saved pages current. Your server can read them.</string>
     <string name="pack_text">Keeps saved pages current on good Wi‑Fi, even while SkyMux is off. Your server loads them and can read them.</string>
     <string name="pack_links">Stories your pages link to</string>
@@ -325,7 +326,6 @@
     <string name="detail_backup">Backup connection answered first</string>
     <string name="detail_stuck">Stuck connections replaced</string>
     <string name="detail_lookups">Address lookups saved</string>
-    <string name="detail_opened">Connections opened</string>
     <string name="detail_sent">Data sent</string>
     <string name="detail_received">Data received</string>
     <string name="detail_server">Server</string>
@@ -339,7 +339,6 @@
     <string name="flights_auto">Turn on by itself, and off after landing</string>
     <string name="notifications_blocked">Notifications are off, so SkyMux can\'t ask you.</string>
     <string name="notifications_allow">Allow notifications</string>
-    <string name="mobile_title">On weak Wi‑Fi</string>
     <string name="mobile">Add mobile data</string>
     <string name="mobile_summary">Uses it together with Wi‑Fi while Boost is on.</string>
     <string name="mobile_text">With Boost, uses mobile data together with Wi‑Fi, so slow Wi‑Fi gets faster and downloads survive a dropout.</string>
@@ -351,10 +350,10 @@
     <string name="mobile_ask">Use mobile data with Wi‑Fi?</string>
     <string name="mobile_ask_text">Mobile data can cost money. SkyMux adds up to %1$s a month to Wi‑Fi, then stops. What your phone uses without Wi‑Fi doesn\'t count here.\n\nIt never does this in flight mode or while roaming. Turn on flight mode when you fly.</string>
     <string name="mobile_accept">Use mobile data</string>
-    <string name="help">Help</string>
     <string name="shake">Shake to report a problem</string>
     <string name="shake_text">Turbulence can set this off.</string>
-    <string name="advanced">Advanced</string>
+    <string name="advanced_show">Show advanced settings</string>
+    <string name="advanced_hide">Hide advanced settings</string>
     <string name="version">Version %1$s</string>
 
     <!-- Report a problem -->

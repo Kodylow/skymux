@@ -1,18 +1,25 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// What SkyMux packs for a flight by itself, and the pages it has packed.
+/// The pages on this iPhone, and what SkyMux packs for a flight by itself.
 struct SkyMuxPackSheet: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     let onClose: () -> Void
     @State private var isConfirmingRemoval = false
+    @State private var isChoosing = false
 
     private var list: SkyMuxPackList? { model.packList }
 
     private var packed: [SkyMuxSavedPage] { model.savedPages.filter(\.isPacked) }
 
+    private var picked: [SkyMuxSavedPage] { model.savedPages.filter { !$0.isPacked } }
+
     var body: some View {
-        SkyMuxSheet(title: "Pack before a flight", onClose: onClose) {
+        SkyMuxSheet(title: "Saved pages", onClose: onClose) {
+            if !picked.isEmpty {
+                SkyMuxSavedPageList(model: model, pages: picked)
+                    .modifier(SkyMuxCard())
+            }
             if let list = list {
                 choices(list)
                 if !list.later.isEmpty {
@@ -21,7 +28,7 @@ struct SkyMuxPackSheet: View {
                 if !packed.isEmpty {
                     packedPages
                 }
-            } else {
+            } else if picked.isEmpty {
                 SkyMuxMessage(text: "Turn SkyMux on to see what is packed.")
             }
         }
@@ -37,18 +44,24 @@ struct SkyMuxPackSheet: View {
     private func choices(_ list: SkyMuxPackList) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             toggle(
-                "Pack for me",
+                "Pack before a flight",
                 "Keeps saved pages current while Boost is on. Your server can read them.",
                 \.isOn
             )
             if list.choices.isOn {
-                toggle("Stories your pages link to", "Up to 12 from each page", \.links)
-                toggle(
-                    "Sites you open often",
-                    "SkyMux counts your Express visits, only on this iPhone.",
-                    \.sites
-                )
-                toggle("Use mobile data", nil, \.mobileData)
+                DisclosureGroup("Choose what to pack", isExpanded: $isChoosing) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        toggle("Stories your pages link to", "Up to 12 from each page", \.links)
+                        toggle(
+                            "Sites you open often",
+                            "SkyMux counts your Express visits, only on this iPhone.",
+                            \.sites
+                        )
+                        toggle("Use mobile data", nil, \.mobileData)
+                    }
+                    .padding(.top, 12)
+                }
+                .foregroundColor(SkyColor.ink)
                 state(list)
                     .font(.subheadline)
                     .foregroundColor(SkyColor.inkMuted)
