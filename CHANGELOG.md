@@ -5,7 +5,10 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
-## [Unreleased]
+## [0.10.0] - 2026-12-28
+
+Shorter, calmer screens in every app. Devices with 0.9.0 keep working with a 0.10.0 server, and the
+other way round, so you can update them one at a time.
 
 ### Changed
 
@@ -628,6 +631,7 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
+[0.10.0]: https://github.com/Kodylow/skymux/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.9.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/Kodylow/skymux/compare/v0.6.6...v0.6.7
