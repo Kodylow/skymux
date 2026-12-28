@@ -44,6 +44,10 @@ const PAGES = {
   "/pictures": `<!doctype html><html><head><title>Pictures</title><link rel="stylesheet" href="/back.css"></head><body><h1>Pictures</h1><p>${"Some words. ".repeat(30)}</p>
     <div id="back"></div><img id="near" width="300" height="200" src="/picture.svg?near" onload="window.told = [...(window.told ?? []), this.naturalWidth]" onerror="window.told = 'failed'" alt=""><picture><source srcset="/picture.svg?set"><img id="set" alt=""></picture>
     <script src="/slow.js"></script><div style="height: 9000px"></div><img id="far" src="/picture.svg?far" alt=""><img id="gone" src="/nothing.svg" alt="" onerror="window.missed = 1 + (window.missed ?? 0)" style="position: absolute; top: 0"></body></html>`,
+  "/frames": `<!doctype html><title>Frames</title><link rel="stylesheet" href="/back.css"><h1>Frames</h1><p>${"Some words. ".repeat(30)}</p>
+    <iframe id="address" src="/inner"></iframe><iframe id="blank"></iframe><img id="odd" src="/picture.svg?a*b#c">${[...Array(15).keys()].map((n) => `<img class="many" width="20" height="20" src="/picture.svg?many${n}">`).join("")}
+    <script>document.querySelector("#blank").contentDocument.body.innerHTML = '<img src="/picture.svg?written">'</script><script src="/slow.js"></script>`,
+  "/inner": `<!doctype html><title>Inner</title><img src="/picture.svg?inner">`,
   "/back.css": { body: "#back { height: 40px; background: url(/picture.svg?back) }", headers: { "content-type": "text/css" } },
   "/picture.svg": { body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200"/></svg>`, headers: { "content-type": "image/svg+xml", "cache-control": "max-age=600" } },
   "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
@@ -479,7 +483,7 @@ describe("in Chromium", { concurrency: 3 }, () => {
         session.socket.close();
       }
       await until(() => browser.evaluate("![...document.documentElement.children].some((part) => part.localName === 'div')"), `${way}: the page`);
-      assert.deepEqual(await browser.evaluate("[document.body.inert, document.documentElement.hasAttribute('style')]"), [false, false], "the page is as the site made it");
+      await until(() => browser.evaluate("!document.body.inert && !document.documentElement.hasAttribute('style')"), "the page as the site made it");
     }
   });
 
@@ -504,6 +508,16 @@ describe("in Chromium", { concurrency: 3 }, () => {
     session.socket.close();
     await sleep(500);
     assert.ok(Math.abs((await where()) - (after - 500)) < 30, "and moves with the reader");
+
+    // A screen reader and a search in the page scroll without any key or touch that the page could see.
+    await browser.open("/read");
+    await until(() => browser.inExtension(words("main?.children.length > 20")).catch(() => false), "the words");
+    await until(() => browser.evaluate("![...document.documentElement.children].some((part) => part.localName === 'div')"), "the page");
+    await sleep(200);
+    const to = await browser.evaluate("(scrollBy({ top: 700, behavior: 'instant' }), scrollY)");
+    await sleep(500);
+    assert.equal(await browser.evaluate("scrollY"), to, "stays where something else scrolled to");
+    assert.equal(await browser.evaluate("document.documentElement.hasAttribute('style')"), false);
   });
 
   test("prototype pictures: pictures come after the words, none is lost, and the site sees no false error", async (browser) => {
@@ -523,7 +537,20 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await until(() => browser.evaluate("document.querySelector('#far').naturalWidth === 300"), "the far one");
     assert.equal(await browser.inWorker("chrome.declarativeNetRequest.getSessionRules().then((all) => all.length)"), 0);
 
+    const width = (inside) => `document.querySelector("${inside}")?.contentDocument.images[0]?.naturalWidth`;
+    await browser.open("/frames");
+    await until(() => browser.evaluate(`${width("#address")} === 300`), "a frame's picture, which never waits");
+    assert.equal(await browser.evaluate("document.readyState"), "loading");
+    await until(() => browser.evaluate(`${width("#blank")} === 300 && [...document.images].every((image) => image.naturalWidth === 300)`), "all the others");
+
+    // SkyMux may find the connection quick just when a page begins, and then pictures.js isn't registered.
+    await browser.open("/");
+    await sleep(500);
+    await browser.inWorker("chrome.scripting.unregisterContentScripts({ ids: ['pictures'] })");
     browser.skymux.rtt = 30;
+    await browser.open("/pictures");
+    await until(() => browser.evaluate("document.querySelector('#near')?.naturalWidth === 300"), "pictures without a registered script");
+
     await browser.open("/");
     await sleep(700);
     browser.requests.length = 0;

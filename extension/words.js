@@ -252,10 +252,25 @@
     }
     const until = performance.now() + KEEP_LINE_MS;
     const theirs = new AbortController();
+    // The browser would scroll by itself when the page grows, and that couldn't be told from a reader.
+    const { overflowAnchor } = scroller.style;
+    scroller.style.overflowAnchor = "none";
+    let leftAt = scroller.scrollTop;
+    /** A key, a search in the page, a screen reader or the site itself. A page that got shorter is none. */
+    const someoneScrolled = () => {
+      const { scrollTop, scrollHeight, clientHeight } = scroller;
+      return Math.abs(scrollTop - leftAt) > 1 && !(scrollTop < leftAt && scrollTop >= scrollHeight - clientHeight - 1);
+    };
+    const stop = () => {
+      theirs.abort();
+      scroller.style.overflowAnchor = overflowAnchor;
+      if (!scroller.getAttribute("style")) scroller.removeAttribute("style");
+    };
     for (const name of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(name, () => theirs.abort(), { capture: true, passive: true, signal: theirs.signal });
     const keep = () => {
-      if (theirs.signal.aborted || performance.now() > until || !twin.isConnected) return theirs.abort();
+      if (theirs.signal.aborted || performance.now() > until || !twin.isConnected || someoneScrolled()) return stop();
       place();
+      leftAt = scroller.scrollTop;
       requestAnimationFrame(keep);
     };
     keep();
