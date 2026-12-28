@@ -16,3 +16,13 @@ description: The owner's rules for text, UI, layout and behavior on SkyMux pages
 **Selling:** the owner wants the pages to convert, in the spirit of Alex Hormozi and Jason Lemkin: lead with the outcome, show proof beside the price, remove risk and effort, and give a clear reason to pick each plan. Use only true claims: no invented reviews, scarcity or discounts, and say that test numbers come from a simulated link.
 
 **Check the released app first:** the website's downloads can be older than the source. Never advertise a feature or a free mode until it works in the version people download.
+
+**With the design skills** (`emil-design-eng`, `apple-design` and the others in `AGENTS.md`):
+
+- Keep SkyMux's look. The skills check it and polish it; they don't replace colors, fonts or layout. Ignore advice to add glass, gradients, springs everywhere or a signature flourish.
+- Motion is rare: 100 to 160 ms for a press, about 200 ms for a change of state, `cubic-bezier(.23,1,.32,1)` on the web. No scroll reveals, and nothing slides when a page or popup only opens.
+- Every button shrinks to 97% while pressed. With reduced motion it dims instead.
+- Hover styles sit inside `@media(hover:hover)`, because phones keep them after a tap. The requirement tooltips on the home page are the exception: on a phone, that is how they open.
+- Text at 200% must not make a page scroll sideways, and small text needs a contrast of 4.5:1.
+- The home page has to fit in one round trip (see `web_pages.rs`), so pay for new styles by removing others. Express and visitor pages forbid all script, inline handlers included.
+- In SwiftUI, put the 44-point size on a button's label with `skyMuxTapTarget()`. Around the button it adds space that doesn't react.

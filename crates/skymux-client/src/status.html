@@ -15,6 +15,8 @@ a { color: inherit; }
 <p id="express" hidden><a>Open a page in Express</a>, as one small copy from your server.</p>
 <script>
 const $ = (id) => document.getElementById(id);
+// Leaves unchanged words alone, so screen readers don't repeat them every few seconds.
+const say = (id, words) => { if ($(id).textContent !== words) $(id).textContent = words; };
 async function show() {
   let state = "SkyMux is off", detail = "Start it again with skymux connect.", express = false;
   try {
@@ -29,8 +31,8 @@ async function show() {
     express = isOn && now.mode === "relay";
     $("express").firstChild.href = `http://127.0.0.1:${now.http_port}/`;
   } catch {}
-  $("state").textContent = state;
-  $("detail").textContent = detail;
+  say("state", state);
+  say("detail", detail);
   $("express").hidden = !express;
 }
 show();

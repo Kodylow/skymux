@@ -6,6 +6,7 @@ public struct SkyMuxHomeView: View {
     @ObservedObject private var model: SkyMuxCompanionViewModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isShowingSettings: Bool
     @State private var isShowingPacking: Bool
     @State private var isShowingFix: Bool
@@ -29,6 +30,7 @@ public struct SkyMuxHomeView: View {
                     mainSwitch
                     stateText
                     stateAction
+                        .animation(stateChange, value: model.state)
                 }
                 .padding(.vertical, 32)
                 VStack(spacing: 12) {
@@ -52,6 +54,7 @@ public struct SkyMuxHomeView: View {
                     }
                     SkyMuxDetailsRow(model: model)
                 }
+                .animation(stateChange, value: model.state)
             }
             .padding(24)
             .frame(maxWidth: 480)
@@ -85,6 +88,11 @@ public struct SkyMuxHomeView: View {
         )
     }
 
+    /// Rows and buttons come and go with the state, so they glide to their new place.
+    private var stateChange: Animation? {
+        reduceMotion ? nil : .easeOut(duration: 0.2)
+    }
+
     private var isPolling: Bool {
         scenePhase == .active && model.isEngineRunning
     }
@@ -111,7 +119,7 @@ public struct SkyMuxHomeView: View {
             } label: {
                 Image(systemName: "slider.horizontal.3")
                     .font(.title3)
-                    .frame(minWidth: 44, minHeight: 44)
+                    .skyMuxTapTarget()
             }
             .foregroundColor(SkyColor.ink)
             .accessibilityLabel("Settings")

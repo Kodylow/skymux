@@ -37,7 +37,7 @@ async function show(site, running) {
         : "While you read, SkyMux loads pages you may open next. On slow Wi-Fi, only the words of most.";
   $("hold-videos").checked = holdVideos;
   $("site-row").hidden = !site || !(on || wordsFirst || savedScreens || holdVideos);
-  $("site").textContent = site ?? "";
+  $("site").textContent = site ? `On ${site}` : "";
   $("site-on").checked = siteOn;
   $("loaded").textContent = today.loaded;
   $("opened").textContent = today.opened;
@@ -59,6 +59,9 @@ const [page, skymux] = await Promise.all([currentPage(), status()]);
 const site = page && new URL(page.url).host;
 const running = skymux !== null;
 await show(site, running);
+// From here on a switch slides. Opening the popup only shows how they are set.
+document.body.getBoundingClientRect();
+document.body.classList.add("ready");
 offerExpress(page, skymux);
 chrome.storage.onChanged.addListener(() => show(site, running));
 $("on").addEventListener("change", ({ target }) => chrome.storage.local.set({ on: target.checked }));

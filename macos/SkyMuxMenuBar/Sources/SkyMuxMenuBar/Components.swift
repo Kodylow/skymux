@@ -110,6 +110,18 @@ struct MainSwitch: View {
     }
 }
 
+/// A button gives a little under the pointer, unless the person asked for less motion.
+private struct Press: ViewModifier {
+    let isPressed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.15), value: isPressed)
+    }
+}
+
 struct MainButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -118,6 +130,7 @@ struct MainButtonStyle: ButtonStyle {
             .frame(maxWidth: .infinity, minHeight: 36)
             .background(SkyColor.accent, in: RoundedRectangle(cornerRadius: 12))
             .opacity(configuration.isPressed ? 0.8 : 1)
+            .modifier(Press(isPressed: configuration.isPressed))
             .contentShape(RoundedRectangle(cornerRadius: 12))
             .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 12))
     }
@@ -129,6 +142,7 @@ struct QuietButtonStyle: ButtonStyle {
             .font(.body.weight(.medium))
             .frame(maxWidth: .infinity, minHeight: 36)
             .background(.primary.opacity(configuration.isPressed ? 0.14 : 0.07), in: RoundedRectangle(cornerRadius: 12))
+            .modifier(Press(isPressed: configuration.isPressed))
             .contentShape(RoundedRectangle(cornerRadius: 12))
             .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 12))
     }
@@ -143,6 +157,20 @@ struct TextButtonStyle: ButtonStyle {
             .opacity(configuration.isPressed ? 0.6 : 1)
             .frame(minHeight: 28)
             .contentShape(Rectangle())
+    }
+}
+
+private struct RowButtonStyle: ButtonStyle {
+    let isHovering: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                .primary.opacity(configuration.isPressed ? 0.12 : isHovering ? 0.06 : 0),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+            .contentShape(Rectangle())
+            .contentShape(.focusEffect, RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -165,10 +193,8 @@ struct RowButton<Trailing: View>: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(minHeight: 40)
-            .background(.primary.opacity(isHovering ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(RowButtonStyle(isHovering: isHovering))
         .onHover { isHovering = $0 }
         .accessibilityElement(children: .combine)
     }

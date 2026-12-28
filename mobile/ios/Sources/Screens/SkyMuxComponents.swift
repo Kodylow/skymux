@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SkyMuxButtonStyle: ButtonStyle {
     let isMain: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -15,6 +16,16 @@ struct SkyMuxButtonStyle: ButtonStyle {
             .background(isMain ? SkyColor.accent : SkyColor.surface2)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .opacity(configuration.isPressed ? 0.8 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
+            .animation(.easeOut(duration: 0.15), value: configuration.isPressed)
+    }
+}
+
+extension View {
+    /// Makes a small button react to touches on at least 44 by 44 points. It has to go on the button's
+    /// label: around the button it only adds space that doesn't react.
+    func skyMuxTapTarget() -> some View {
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 }
 

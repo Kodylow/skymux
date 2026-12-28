@@ -100,6 +100,14 @@ Read the one that fits before you start. They are in `.agents/skills/<name>/SKIL
 - `rust-review`: reviewing a branch, pull request or file.
 - `skymux-eval`: running a benchmark or making any claim about speed.
 - `dpc-rust-nix`: changing `flake.nix` or its source filter.
+- `emil-design-eng`: building or polishing a screen, button or animation.
+- `improve-animations`: reviewing motion that exists already.
+- `apple-design`: reviewing a screen for contrast, touch size, text size, words and Apple's conventions.
+- `break-ui`: checking a screen with long, missing or extreme data.
+- `mobile-native`: a web page that feels wrong on a phone.
 - `cargo-gc`: `target/` is too large, or `cargo gc` is missing.
+
+The design skills are general advice. `.agents/memory/web-page-design-rules.md` wins where they differ,
+and says how they apply here.
 
 Lessons from earlier work are listed in `.agents/memory/MEMORY.md`.

@@ -298,6 +298,7 @@ class MainActivity : Page() {
     /** Reacts once to each change, and only to what the person is waiting for. */
     private fun onChange(state: HomeState) {
         if (state == lastState) return
+        if (lastState != null) fadeInState()
         lastState = state
         if (state == HomeState.BOOST) Express.askServer(store.relayAddress()) { refresh() }
         val working = state in WORKING
@@ -309,6 +310,16 @@ class MainActivity : Page() {
         }
         // Asked here because the notification that turns SkyMux off has just become useful.
         if (working) FlightAssist.askForNotifications(this)
+    }
+
+    /** Shows that the words changed. The switch above them never moves. */
+    private fun fadeInState() {
+        for (id in STATE_VIEWS) {
+            findViewById<View>(id).apply {
+                alpha = 0f
+                animate().alpha(1f).setDuration(STATE_FADE_MS)
+            }
+        }
     }
 
     private fun refreshPass() {
@@ -369,6 +380,7 @@ class MainActivity : Page() {
         private const val REQUEST_CONSENT = 1
         private const val REFRESH_MS = 1_000L
         private const val STOPPING_MS = 3_000L
+        private const val STATE_FADE_MS = 200L
         private const val PULSE_MS = 1_600L
         private const val PULSE_ALPHA = 0.55f
         private const val NEVER = Long.MIN_VALUE / 2
@@ -376,6 +388,8 @@ class MainActivity : Page() {
         // Plain HTTP on purpose: a sign-in page can only take over an unencrypted request.
         private const val SIGN_IN_URL = "http://connectivitycheck.gstatic.com/generate_204"
 
+        private val STATE_VIEWS =
+            intArrayOf(R.id.state_icon, R.id.state_title, R.id.state_text, R.id.state_action, R.id.state_second_action)
         private val WORKING =
             setOf(HomeState.ON, HomeState.BOOST, HomeState.WITHOUT_BOOST, HomeState.SLOW)
         private val BOOST_IS_AWAY =
