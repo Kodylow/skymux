@@ -17,6 +17,10 @@ input{border:1px solid var(--edge);background:var(--field);color:var(--ink)}
 button,.button{margin:.75rem 0 1.5rem;border:0;background:var(--main);color:#08192c;font-weight:600;text-align:center;text-decoration:none}
 .button{background:none;border:1px solid var(--edge);color:var(--ink)}
 :focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+a:active{opacity:.6}
+button,.button{transition:transform .16s cubic-bezier(.23,1,.32,1)}
+:is(button,.button):active{opacity:1;transform:scale(.97)}
+@media(prefers-reduced-motion:reduce){:is(button,.button):active{opacity:.8;transform:none}}
 </style>
 <h1>{title}</h1>
 <p>{message}</p>

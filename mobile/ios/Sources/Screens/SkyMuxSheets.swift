@@ -142,9 +142,12 @@ struct SkyMuxSettingsSheet: View {
                     .buttonStyle(SkyMuxButtonStyle(isMain: false))
             }
             if model.savedConfig != nil {
-                Button("Remove server") { isConfirmingRemoval = true }
-                    .foregroundColor(SkyColor.danger)
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                Button {
+                    isConfirmingRemoval = true
+                } label: {
+                    Text("Remove server").frame(maxWidth: .infinity).skyMuxTapTarget()
+                }
+                .foregroundColor(SkyColor.danger)
             }
         }
         .modifier(SkyMuxCard())
@@ -224,10 +227,9 @@ struct SkyMuxSheet<Content: View>: View {
 
     @ViewBuilder private var closeButton: some View {
         if let onClose = onClose {
-            Button("Close", action: onClose)
+            Button(action: onClose) { Text("Close").skyMuxTapTarget() }
                 .font(.body)
                 .foregroundColor(SkyColor.accent)
-                .frame(minHeight: 44)
         }
     }
 
@@ -274,10 +276,11 @@ private struct SkyMuxDataNote: View {
 
 private struct SkyMuxPrivacyLink: View {
     var body: some View {
-        Link("Privacy policy", destination: URL(string: "https://skymux.replit.app/privacy")!)
-            .font(.subheadline)
-            .foregroundColor(SkyColor.accent)
-            .frame(minHeight: 44)
+        Link(destination: URL(string: "https://skymux.replit.app/privacy")!) {
+            Text("Privacy policy").skyMuxTapTarget()
+        }
+        .font(.subheadline)
+        .foregroundColor(SkyColor.accent)
     }
 }
 

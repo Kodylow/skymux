@@ -59,7 +59,7 @@ struct SkyMuxRemoveButton: View {
 
     var body: some View {
         Button(action: onRemove) {
-            Image(systemName: "trash").frame(minWidth: 44, minHeight: 44)
+            Image(systemName: "trash").skyMuxTapTarget()
         }
         .buttonStyle(.plain)
         .foregroundColor(SkyColor.inkMuted)

@@ -7,6 +7,22 @@ command-line options, the relay protocol or the C interface; a patch version won
 
 ## [Unreleased]
 
+### Changed
+
+- **Buttons answer your touch.** On the website, Express pages, Android, iPhone, the Mac and in the
+  browser extension, a button gives a little while you press it. If your device is set to reduce
+  motion, the website, iPhone, Mac and extension dim it instead.
+- On iPhone and Android, buttons and messages ease in when SkyMux changes state, instead of jumping.
+- The extension's menu says which site its last switch is for, and opens without its switches moving.
+
+### Fixed
+
+- With text at 200%, pages on the website no longer scroll sideways on a phone.
+- On iPhone, Close, Remove server and Privacy policy react to a touch anywhere on the button, not only
+  on the words.
+- Screen readers no longer hear the status page repeat itself every few seconds.
+- On Android, the question about helping SkyMux get faster no longer looks like a warning.
+
 ## [0.9.0] - 2026-12-24
 
 Find out why the internet is slow, fix it, and keep it quick for the whole home. Versions 0.7.0 and

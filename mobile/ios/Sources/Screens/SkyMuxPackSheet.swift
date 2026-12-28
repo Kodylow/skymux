@@ -118,9 +118,12 @@ struct SkyMuxPackSheet: View {
                     .foregroundColor(SkyColor.inkMuted)
             }
             SkyMuxSavedPageList(model: model, pages: packed)
-            Button("Remove packed pages") { isConfirmingRemoval = true }
-                .foregroundColor(SkyColor.danger)
-                .frame(maxWidth: .infinity, minHeight: 44)
+            Button {
+                isConfirmingRemoval = true
+            } label: {
+                Text("Remove packed pages").frame(maxWidth: .infinity).skyMuxTapTarget()
+            }
+            .foregroundColor(SkyColor.danger)
         }
         .modifier(SkyMuxCard())
         .confirmationDialog(
