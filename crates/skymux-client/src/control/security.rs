@@ -2,10 +2,7 @@ use crate::config::is_loopback_ip;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
 pub(crate) fn is_sensitive_control_path(path: &str) -> bool {
-    matches!(
-        path,
-        "/status" | "/trouble" | "/metrics" | "/diagnostics/bundle"
-    )
+    matches!(path, "/status" | "/metrics" | "/diagnostics/bundle")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

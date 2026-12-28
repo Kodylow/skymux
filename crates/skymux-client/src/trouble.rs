@@ -1,7 +1,7 @@
 //! Whose fault it is when nothing loads: this device, the Wi-Fi, the relay or none of them.
 //!
-//! Nothing here runs by itself. It looks when someone does, on the status page or on a page that
-//! failed, and it names a cause only after trying the internet without SkyMux.
+//! Asks the internet only while someone looks at the status page or something seems wrong, and names a
+//! cause only after trying without SkyMux.
 
 use crate::mode::{Mode, Status};
 use crate::recorder::ports::{self, PortCheck};
@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::Notify;
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
@@ -105,7 +104,6 @@ fn judge(found: Findings) -> Trouble {
 enum Why {
     Follow,
     Glance,
-    PageFailed,
 }
 
 struct Seen {
@@ -131,7 +129,6 @@ pub(crate) struct Lookout {
     may_go_around: bool,
     targets: Targets,
     seen: Mutex<Seen>,
-    changed: Notify,
 }
 
 impl Lookout {
@@ -158,7 +155,6 @@ impl Lookout {
                 running: 0,
                 internet_since: None,
             }),
-            changed: Notify::new(),
         })
     }
 
@@ -187,29 +183,6 @@ impl Lookout {
             if now != told && now != Trouble::Checking {
                 told = now;
                 on_change(now);
-            }
-        }
-    }
-
-    /// For a page that just failed: waits for a look that began after the failure.
-    pub(crate) async fn explain(self: &Arc<Self>) -> Trouble {
-        // What arrived before the question proves nothing about now.
-        self.look(&self.mode.status().await, Why::Follow);
-        let asked = Instant::now();
-        let deadline = tokio::time::Instant::now() + TIMEOUT + Duration::from_secs(1);
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let verdict = self.look(&self.mode.status().await, Why::PageFailed);
-            let is_new = self.seen().proof_at.is_some_and(|at| at >= asked);
-            if is_new || !matches!(verdict, Trouble::None | Trouble::Checking) {
-                return verdict;
-            }
-            tokio::select! {
-                () = &mut changed => {}
-                () = tokio::time::sleep(RETRY) => {}
-                () = tokio::time::sleep_until(deadline) => return self.seen().verdict,
             }
         }
     }
@@ -252,8 +225,7 @@ impl Lookout {
             self.set(&mut seen, Trouble::Checking);
         }
         let is_calm = seen.verdict == Trouble::None;
-        let wants =
-            why == Why::PageFailed || !is_calm || why == Why::Glance && older(seen.proof_at, STALE);
+        let wants = !is_calm || why == Why::Glance && older(seen.proof_at, STALE);
         let lasted = seen
             .trouble_since
             .map_or(Duration::ZERO, |since| now - since);
@@ -265,7 +237,7 @@ impl Lookout {
         if wants && seen.running < MOST_TRIES && older(seen.tried_at, pause) {
             seen.tried_at = Some(now);
             seen.running += 1;
-            let is_light = is_calm && why != Why::PageFailed;
+            let is_light = is_calm;
             tokio::spawn(self.clone().try_once(now, is_light));
         }
         seen.verdict
@@ -279,7 +251,6 @@ impl Lookout {
         }
         if seen.verdict != verdict {
             seen.verdict = verdict;
-            self.changed.notify_waiters();
         }
     }
 
@@ -321,7 +292,6 @@ impl Lookout {
             _ => seen.internet_since = None,
         }
         self.set(&mut seen, verdict);
-        self.changed.notify_waiters();
     }
 
     async fn find(&self) -> Findings {
@@ -512,22 +482,24 @@ mod tests {
         }
     }
 
-    async fn explain(reply: &'static str) -> Trouble {
+    async fn verdict(reply: &'static str) -> Trouble {
         let mode = Mode::from(Arc::new(crate::direct::DirectAccelerator::new()));
         let nowhere = SocketAddr::from(([127, 0, 0, 1], 9));
-        Lookout::new(mode, nowhere, true, network(reply).await)
-            .explain()
-            .await
+        judge(
+            Lookout::new(mode, nowhere, true, network(reply).await)
+                .find()
+                .await,
+        )
     }
 
     #[tokio::test]
-    async fn a_failed_page_gets_a_cause_from_a_look_of_its_own() {
+    async fn tells_a_sign_in_page_from_a_dead_or_lying_network() {
         let portal = "HTTP/1.1 302 Found\r\nLocation: http://wifi.test/\r\n\r\n";
-        assert_eq!(explain(portal).await, Trouble::SignIn);
+        assert_eq!(verdict(portal).await, Trouble::SignIn);
         // A network that fakes the plain answer still proves nothing.
-        let faked = explain("HTTP/1.1 204 No Content\r\n\r\n").await;
+        let faked = verdict("HTTP/1.1 204 No Content\r\n\r\n").await;
         assert!(matches!(faked, Trouble::Unsure | Trouble::NoNetwork));
-        assert_ne!(explain("").await, Trouble::None);
+        assert_ne!(verdict("").await, Trouble::None);
     }
 
     #[tokio::test]
@@ -535,7 +507,7 @@ mod tests {
         let mode = Mode::from(Arc::new(crate::direct::DirectAccelerator::new()));
         let nowhere = SocketAddr::from(([127, 0, 0, 1], 9));
         let targets = network("HTTP/1.1 302 Found\r\n\r\n").await;
-        let found = Lookout::new(mode, nowhere, false, targets).explain().await;
+        let found = judge(Lookout::new(mode, nowhere, false, targets).find().await);
         assert!(matches!(found, Trouble::Unsure | Trouble::NoNetwork));
     }
 }

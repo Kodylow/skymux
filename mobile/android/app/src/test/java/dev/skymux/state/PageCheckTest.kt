@@ -80,8 +80,7 @@ class PageCheckTest {
         val pool = Executors.newCachedThreadPool()
         val limit = 300L
         val answered = CountDownLatch(1)
-        val both = PageCheck({ Thread.sleep(limit); false }, pool, Runnable::run).apply {
-            compareAfterMs = 20
+        val both = PageCheck({ Thread.sleep(limit); false }, pool, Runnable::run, compareAfterMs = 20).apply {
             onAnswer = answered::countDown
         }
         val began = System.nanoTime()
@@ -98,8 +97,7 @@ class PageCheckTest {
         val pool = Executors.newCachedThreadPool()
         val asked = Collections.synchronizedList(mutableListOf<Boolean>())
         val answered = CountDownLatch(1)
-        val both = PageCheck({ asked += it; true }, pool, Runnable::run).apply {
-            compareAfterMs = 1_000
+        val both = PageCheck({ asked += it; true }, pool, Runnable::run, compareAfterMs = 1_000).apply {
             onAnswer = answered::countDown
         }
         both.update(0, "cabin")

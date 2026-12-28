@@ -185,12 +185,6 @@ where
             let body = serde_json::to_string_pretty(&resp)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
         }
-        // Answers once it is known, which takes up to nine seconds.
-        "/trouble" => {
-            let trouble = state.lookout.explain().await;
-            let body = serde_json::json!({ "trouble": trouble }).to_string();
-            write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await
-        }
         "/metrics" => {
             let body = serde_json::to_string_pretty(&state.mode.status().await)?;
             write_control_response(&mut stream, "200 OK", "application/json", &[], &body).await

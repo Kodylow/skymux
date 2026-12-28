@@ -41,14 +41,6 @@ const PAGES = {
   "/read": long(`<link rel="stylesheet" href="/layout.css">`).replace("<body>", `<body><div class="top">News</div>`).replace("</body>",
     [...Array(30).keys()].map((n) => `<img src="/picture.svg?${n}" class="${n % 7 ? "none" : ""}"><p>Paragraph ${n}: ${"words of the story ".repeat(12)}</p>`).join("") + "</body>"),
   "/layout.css": slow("text/css", ".top { position: fixed; top: 0; height: 80px; width: 100%; background: #eee } nav { height: 700px } .none { display: none } html { scroll-behavior: smooth }"),
-  "/pictures": `<!doctype html><html><head><title>Pictures</title><link rel="stylesheet" href="/back.css"></head><body><h1>Pictures</h1><p>${"Some words. ".repeat(30)}</p>
-    <div id="back"></div><img id="near" width="300" height="200" src="/picture.svg?near" onload="window.told = [...(window.told ?? []), this.naturalWidth]" onerror="window.told = 'failed'" alt=""><picture><source srcset="/picture.svg?set"><img id="set" alt=""></picture>
-    <script src="/slow.js"></script><div style="height: 9000px"></div><img id="far" src="/picture.svg?far" alt=""><img id="gone" src="/nothing.svg" alt="" onerror="window.missed = 1 + (window.missed ?? 0)" style="position: absolute; top: 0"></body></html>`,
-  "/frames": `<!doctype html><title>Frames</title><link rel="stylesheet" href="/back.css"><h1>Frames</h1><p>${"Some words. ".repeat(30)}</p>
-    <iframe id="address" src="/inner"></iframe><iframe id="blank"></iframe><img id="odd" src="/picture.svg?a*b#c">${[...Array(15).keys()].map((n) => `<img class="many" width="20" height="20" src="/picture.svg?many${n}">`).join("")}
-    <script>document.querySelector("#blank").contentDocument.body.innerHTML = '<img src="/picture.svg?written">'</script><script src="/slow.js"></script>`,
-  "/inner": `<!doctype html><title>Inner</title><img src="/picture.svg?inner">`,
-  "/back.css": { body: "#back { height: 40px; background: url(/picture.svg?back) }", headers: { "content-type": "text/css" } },
   "/picture.svg": { body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200"/></svg>`, headers: { "content-type": "image/svg+xml", "cache-control": "max-age=600" } },
   "/slow.css": slow("text/css", "#first { color: rgb(1, 2, 3) }"),
   "/slow.js": slow("text/javascript", "document.documentElement.dataset.styles = document.styleSheets.length"),
@@ -457,38 +449,12 @@ describe("in Chromium", { concurrency: 3 }, () => {
     assert.equal(words(), 2);
   });
 
-  const prototype = async (browser, words) => {
-    await browser.open("/");
-    await browser.inWorker(`chrome.storage.local.set({ prototype: { words: "${words}" } })`);
-    await until(() => wordsAreOn(browser), "words first to be on");
-  };
   const words = (expression) => `(() => { const host = [...document.documentElement.children].find((part) => part.localName === "div");
     const inside = host && chrome.dom.openOrClosedShadowRoot(host); const main = inside?.querySelector("main"); return ${expression}; })()`;
 
-  test("prototype stay: keeps the words until the reader asks for the page, by button or Escape", async (browser) => {
-    await prototype(browser, "stay");
-    for (const way of ["button", "escape"]) {
-      await browser.open("/read");
-      await until(() => browser.inExtension(words("main?.children.length > 20")).catch(() => false), "the words");
-      assert.deepEqual(await browser.inExtension(words("[inside.querySelector('[role=status]').textContent, !!inside.querySelector('button')]")), ["Loading the full page", false]);
-      await until(() => browser.inExtension(words("!!inside?.querySelector('button')")), "the button");
-      assert.ok(await browser.evaluate("!!document.styleSheets.length && document.styleSheets[0].cssRules.length > 0"), "offered only once the page is styled");
-      assert.equal(await browser.evaluate("document.body.inert"), true);
-      await sleep(1500);
-      assert.equal(await browser.inExtension(words("inside.querySelector('button').textContent")), "Show full page");
-      if (way === "button") await browser.inExtension(words("inside.querySelector('button').click()"));
-      else {
-        const session = await browser.connect((target) => target.type === "page");
-        for (const type of ["keyDown", "keyUp"]) await session.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
-        session.socket.close();
-      }
-      await until(() => browser.evaluate("![...document.documentElement.children].some((part) => part.localName === 'div')"), `${way}: the page`);
-      await until(() => browser.evaluate("!document.body.inert && !document.documentElement.hasAttribute('style')"), "the page as the site made it");
-    }
-  });
-
-  test("prototype line: the line being read stays where it is, below the site's bar, until the reader moves", async (browser) => {
-    await prototype(browser, "line");
+  test("the line being read stays where it is, below the site's bar, until the reader moves", async (browser) => {
+    await browser.open("/");
+    await until(() => wordsAreOn(browser), "words first to be on");
     await browser.open("/read");
     await until(() => browser.inExtension(words("main?.children.length > 20")).catch(() => false), "the words");
     await browser.inExtension(words("main.scrollTo(0, main.children[9].offsetTop - 200)"));
@@ -518,45 +484,6 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await sleep(500);
     assert.equal(await browser.evaluate("scrollY"), to, "stays where something else scrolled to");
     assert.equal(await browser.evaluate("document.documentElement.hasAttribute('style')"), false);
-  });
-
-  test("prototype pictures: pictures come after the words, none is lost, and the site sees no false error", async (browser) => {
-    await prototype(browser, "pictures");
-    await until(() => browser.inWorker("chrome.scripting.getRegisteredContentScripts({ ids: ['pictures'] }).then((all) => all.length)"), "pictures to wait");
-    browser.requests.length = 0;
-    await browser.open("/pictures");
-    const asked = () => browser.requests.map(({ path }) => path).filter((path) => /svg/.test(path)).sort();
-    await sleep(1500);
-    assert.deepEqual(asked(), ["/picture.svg?near", "/picture.svg?set"], "only the first screen's before the page is whole");
-    await until(() => browser.evaluate("document.querySelector('#near')?.naturalWidth === 300 && document.querySelector('#set').naturalWidth === 300"), "the pictures");
-    await until(() => asked().length === 4, "the rest").catch(() => {}); // The next check says which one is missing.
-    await sleep(500);
-    assert.deepEqual(asked(), ["/nothing.svg", "/picture.svg?back", "/picture.svg?near", "/picture.svg?set"]);
-    assert.deepEqual(await browser.evaluate("[window.told, window.missed]"), [[300], 1]);
-    await browser.evaluate("document.querySelector('#far').scrollIntoView()");
-    await until(() => browser.evaluate("document.querySelector('#far').naturalWidth === 300"), "the far one");
-    assert.equal(await browser.inWorker("chrome.declarativeNetRequest.getSessionRules().then((all) => all.length)"), 0);
-
-    const width = (inside) => `document.querySelector("${inside}")?.contentDocument.images[0]?.naturalWidth`;
-    await browser.open("/frames");
-    await until(() => browser.evaluate(`${width("#address")} === 300`), "a frame's picture, which never waits");
-    assert.equal(await browser.evaluate("document.readyState"), "loading");
-    await until(() => browser.evaluate(`${width("#blank")} === 300 && [...document.images].every((image) => image.naturalWidth === 300)`), "all the others");
-
-    // SkyMux may find the connection quick just when a page begins, and then pictures.js isn't registered.
-    await browser.open("/");
-    await sleep(500);
-    await browser.inWorker("chrome.scripting.unregisterContentScripts({ ids: ['pictures'] })");
-    browser.skymux.rtt = 30;
-    await browser.open("/pictures");
-    await until(() => browser.evaluate("document.querySelector('#near')?.naturalWidth === 300"), "pictures without a registered script");
-
-    await browser.open("/");
-    await sleep(700);
-    browser.requests.length = 0;
-    await browser.open("/pictures");
-    await sleep(1000);
-    assert.equal(await browser.evaluate("document.querySelector('#near')?.naturalWidth"), 300, "nothing waits on a fast connection");
   });
 
   test("leaves pages as they are on a fast connection or when turned off", async (browser) => {
@@ -695,40 +622,5 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await browser.press("#home");
     await sleep(400);
     assert.equal((await browser.inExtension(onTop)).copy, false, "no copy after deleting");
-  });
-
-  test("says whose fault it is, and opens the page once the connection is back", async (browser) => {
-    const prototype = (trouble) => browser.inWorker(`chrome.storage.local.set({ prototype: { trouble: "${trouble}" } })`);
-    const isOurs = (target) => target.url.startsWith(`${ID}/trouble.html`);
-    const cause = () => browser.evaluate("document.querySelector('#cause')?.textContent", isOurs);
-    try {
-      PAGES["/hangs-up"] = { serve: (request) => request.socket.destroy() };
-      browser.skymux.more = { trouble: "none" };
-      await browser.open("/");
-      // Off by default: the browser's own page stays.
-      await browser.open("/hangs-up");
-      await sleep(1000);
-      assert.equal((await browser.targets()).some(isOurs), false);
-
-      await prototype("answer");
-      await browser.open("/");
-      await browser.open("/hangs-up");
-      await until(async () => (await browser.targets()).some(isOurs), "our page");
-      assert.equal(await until(cause, "the cause"), "news.test didn't open");
-      assert.equal(await browser.evaluate("document.querySelector('#cause').getAttribute('role')", isOurs), "status");
-
-      await prototype("return");
-      browser.skymux.more = { trouble: "no_internet" };
-      await browser.open("/");
-      await browser.open("/hangs-up");
-      await until(async () => (await browser.targets()).some(isOurs), "our page again");
-      assert.equal(await until(cause, "the cause"), "This Wi-Fi has no internet right now");
-      PAGES["/hangs-up"] = "<title>Back</title><p>Here it is.</p>";
-      browser.skymux.more = { trouble: "none" };
-      await until(() => browser.evaluate("document.title === 'Back'").catch(() => false), "the page by itself");
-    } finally {
-      browser.skymux.more = {};
-      delete PAGES["/hangs-up"];
-    }
   });
 });

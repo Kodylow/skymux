@@ -139,7 +139,7 @@ export async function start(pages) {
   await until(() => inWorker("Boolean(globalThis.chrome?.storage)").catch(() => false), "the extension", 30_000);
 
   return {
-    requests, skymux, targets, evaluate, inWorker, inExtension, connect,
+    requests, skymux, evaluate, inWorker, inExtension, connect,
     early: () => requests.filter((request) => request.early).map((request) => request.path),
     open: (path) => evaluate(`void setTimeout(() => (location.href = ${JSON.stringify(SITE + path)}))`),
     click: (selector) => evaluate(`void setTimeout(() => document.querySelector(${JSON.stringify(selector)}).click())`),

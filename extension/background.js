@@ -7,8 +7,6 @@
 // five switches and today's totals.
 
 import { finishDownloads } from "./downloads.js";
-import { explainFailures } from "./faults.js";
-import { holdPictures } from "./hold.js";
 
 // Saying who asks keeps browsers on SkyMux without a relay, where they would leave it on far links.
 const STATUS_URL = "http://127.0.0.1:19840/status?from=extension";
@@ -77,7 +75,7 @@ function changeSession(change) {
 }
 
 async function settings() {
-  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, savedScreens: true, holdVideos: true, offSites: [], prototype: null, totals: null });
+  const saved = await chrome.storage.local.get({ on: true, wordsFirst: true, savedScreens: true, holdVideos: true, offSites: [], totals: null });
   const day = new Date().toDateString();
   if (saved.totals?.day !== day) saved.totals = { day, loaded: 0, opened: 0, bytes: 0 };
   return saved;
@@ -101,13 +99,10 @@ async function keepScript(script, wanted) {
   else if (registered) await chrome.scripting.unregisterContentScripts({ ids: [script.id] });
 }
 
-/** Which sites' pictures don't wait, or null while none do. */
-let picturesWait = null;
-
 /** Chooses what runs on the pages opened from now on, while SkyMux is on. */
 function updateScripts() {
   return oneAtATime(async () => {
-    const { wordsFirst, savedScreens, holdVideos, offSites, prototype } = await settings();
+    const { wordsFirst, savedScreens, holdVideos, offSites } = await settings();
     const skymux = await status();
     const everywhere = {
       matches: ["https://*/*"],
@@ -122,9 +117,6 @@ function updateScripts() {
     await keepScript(screens, savedScreens && slow);
     const words = { ...everywhere, id: "words", js: ["words.js"] };
     await keepScript(words, wordsFirst && slow);
-    const pictures = { ...everywhere, id: "pictures", js: ["pictures.js"] };
-    picturesWait = prototype?.words === "pictures" && slow ? { offSites } : null;
-    await keepScript(pictures, picturesWait !== null);
   });
 }
 updateScripts();
@@ -371,7 +363,7 @@ chrome.runtime.onMessage.addListener(async (message, sender) => {
 // Turning it off stops what is loading, not only what would come next.
 chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local") return;
-  if (changes.prototype || changes.wordsFirst || changes.savedScreens || changes.holdVideos || changes.offSites) updateScripts();
+  if (changes.wordsFirst || changes.savedScreens || changes.holdVideos || changes.offSites) updateScripts();
   if (changes.wordsFirst?.newValue === false) for (const page of [...loading]) if (page.words) cancel(page);
   if (!(changes.on || changes.offSites)) return;
   for (const port of ports) {
@@ -381,6 +373,4 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   }
 });
 
-explainFailures(async () => (await settings()).prototype?.trouble);
-holdPictures((site) => picturesWait !== null && !picturesWait.offSites.includes(site));
 finishDownloads(async () => (await received()) !== null);

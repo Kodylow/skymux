@@ -19,27 +19,9 @@
     h1 { font-size: 1.6em; line-height: 1.2; }
     h2, h3 { font-size: 1.15em; line-height: 1.3; }
     @media (prefers-color-scheme: dark) { main { background: #090d16; color: #f8fafc; } }`;
-  // What direction A adds: one line below the words, first text and then a button.
-  const BAR = `main { flex: 1; min-height: 0; overscroll-behavior: contain; outline: none; }
-    p.bar { flex: none; margin: 0; padding: 8px 16px; min-height: 60px; box-sizing: border-box; display: flex;
-      align-items: center; justify-content: center; text-align: center;
-      background: #e9eef4; color: #4b5b70; font: 16px/1.4 system-ui, sans-serif; }
-    button { min-height: 44px; padding: 8px 24px; border: 0; border-radius: 12px; cursor: pointer;
-      background: #0b7268; color: #fff; font: 600 16px/1.4 system-ui, sans-serif;
-      transition: transform 120ms cubic-bezier(.23,1,.32,1); }
-    button:active { transform: scale(.97); }
-    button:focus-visible { outline: 3px solid #0f1b2d; outline-offset: 2px; }
-    @media (prefers-reduced-motion: reduce) { button { transition: none; } button:active { transform: none; opacity: .8; } }
-    @media (prefers-color-scheme: dark) { p.bar { background: #1b2740; color: #a3b1c6; }
-      button { background: #2dd4bf; color: #06231f; } button:focus-visible { outline-color: #f8fafc; } }`;
   const READING_SPEED = 20; // Characters a second, about 240 words a minute.
   const KEEP_LINE_MS = 3000; // Pictures and late styles push text around for this long after the swap.
   const started = performance.now();
-
-  // Prototype: "stay" keeps the words until the reader asks for the page, "line" keeps the line being
-  // read where it is when the page takes over. Without it, the page takes over as it always did.
-  let way = null;
-  globalThis.chrome?.storage?.local.get("prototype").then(({ prototype }) => (way = prototype?.words), () => {});
 
   let over = false;
   let body = null; // The page's own, once the browser gets that far.
@@ -48,9 +30,6 @@
   let waiting = [];
   let characters = 0;
   let mayStyle = true;
-  let bar = null; // Only with "stay".
-  let stays = false; // The page is ready, and waits for the reader.
-  let overflow = ""; // What the page itself says about its scroll bar.
   let movedAt = 0; // When the reader last moved the words, or first saw them.
 
   // The browser draws nothing before there is a body, and only until then do styles and scripts in the
@@ -87,45 +66,16 @@
     );
 
   function settle() {
-    if (over || stays) return;
-    if (bar && !body.inert) keepOut();
-    if (!missesStyles() && (document.readyState !== "loading" || (body.innerText.trim() && lineIsThere()))) finish();
-    else setTimeout(settle, host && way === "line" ? 200 : 50);
-  }
-  const giveUp = setTimeout(() => finish(true), GIVE_UP_MS);
-
-  /** The page below must not take keys or be read out while the words are in front of it. */
-  function keepOut() {
-    if (body.inert) return;
-    body.inert = true;
-    if (document.activeElement !== host) shown.focus({ preventScroll: true });
-  }
-
-  /** Lets the reader decide when the page takes over. */
-  function offer(isLate) {
-    stays = true;
-    clearTimeout(giveUp);
-    if (body) keepOut();
-    const button = document.createElement("button");
-    button.textContent = isLate ? "Show what has loaded" : "Show full page";
-    button.onclick = leave;
-    bar.replaceChildren(button);
-    shown.addEventListener("keydown", ({ key }) => key === "Escape" && leave());
-  }
-  function leave() {
     if (over) return;
-    if (body) body.inert = false;
-    root.style.overflow = overflow;
-    if (!root.getAttribute("style")) root.removeAttribute("style");
-    stays = false;
-    finish();
+    if (!missesStyles() && (document.readyState !== "loading" || (body.innerText.trim() && lineIsThere()))) finish();
+    else setTimeout(settle, host ? 200 : 50);
   }
+  const giveUp = setTimeout(finish, GIVE_UP_MS);
 
   const plain = (element) => element.textContent.replace(/\s+/g, " ").trim();
 
-  function finish(isLate = false) {
-    if (over || stays) return;
-    if (bar?.firstElementChild === null) return offer(isLate);
+  function finish() {
+    if (over) return;
     over = true;
     clearTimeout(giveUp);
     watch.disconnect();
@@ -135,13 +85,7 @@
     // The page is drawn underneath first, or it would flash.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
-        if (way === "line" || bar) {
-          keepLine();
-        } else if (shown.scrollTop > 0) {
-          const reading = [...shown.children].find((part) => part.offsetTop + part.offsetHeight > shown.scrollTop);
-          const text = reading?.textContent;
-          [...document.querySelectorAll(BLOCK)].find((part) => text && plain(part) === text)?.scrollIntoView();
-        }
+        keepLine();
         host.remove();
       }),
     );
@@ -211,7 +155,7 @@
 
   /** Whether the part of the page that has arrived reaches far enough to put the line in its place. */
   function lineIsThere() {
-    if (way !== "line" || !host) return true;
+    if (!host) return true;
     const mark = findLine();
     if (!mark?.isSame) return false;
     const { scrollTop, scrollHeight, clientHeight } = scrollerOf(mark.twin);
@@ -277,37 +221,23 @@
   }
 
   function show() {
-    if (over || (stays && !host) || characters < ENOUGH_CHARS) return;
+    if (over || characters < ENOUGH_CHARS) return;
     if (!host) {
       host = document.createElement("div");
       host.style.cssText =
         "all: initial !important; display: block !important; position: fixed !important; inset: 0 !important; z-index: 2147483647 !important";
       const inside = host.attachShadow({ mode: "closed" });
-      const look = way === "stay" ? LOOK + BAR : LOOK;
       if (mayStyle) {
         // The browser looks again whether it may draw when it parses a <style>. Adding one made by
         // createElement, or a style sheet object, does not have that effect.
-        inside.innerHTML = `<style>${look}</style><main></main>`;
+        inside.innerHTML = `<style>${LOOK}</style><main></main>`;
       } else {
         const sheet = new CSSStyleSheet();
-        sheet.replaceSync(look);
+        sheet.replaceSync(LOOK);
         inside.adoptedStyleSheets = [sheet];
         inside.append(document.createElement("main"));
       }
       shown = inside.querySelector("main");
-      if (way === "stay") {
-        host.style.setProperty("display", "flex", "important");
-        host.style.setProperty("flex-direction", "column", "important");
-        shown.tabIndex = 0;
-        // A second scroll bar would appear beside the words, and break their lines anew.
-        overflow = root.style.overflow;
-        root.style.overflow = "hidden";
-        bar = document.createElement("p");
-        bar.className = "bar";
-        bar.role = "status";
-        bar.textContent = "Loading the full page";
-        inside.append(bar);
-      }
       root.append(host);
       movedAt = performance.now();
       shown.addEventListener("scroll", () => (movedAt = performance.now()), { passive: true });
@@ -352,13 +282,11 @@
     if (early > 0) setTimeout(show, early);
     else show();
   }
-  const seen = new Set();
   function add(block, text) {
     const isHeading = /^h[1-3]$/.test(block.localName);
     // Shorter ones are mostly labels and menus.
     if (text.length < (isHeading ? 3 : block.localName === "p" ? 40 : 25)) return;
     if (block.closest(NOT_THE_STORY) || (!isHeading && block.closest("header"))) return;
-    if (way === "stay" && seen.size === seen.add(text).size) return; // Once is enough where the words stay.
     waiting.push([isHeading ? block.localName : "p", text]);
     characters += text.length;
   }
