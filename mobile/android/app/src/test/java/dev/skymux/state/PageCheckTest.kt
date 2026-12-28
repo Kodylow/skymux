@@ -1,7 +1,12 @@
 package dev.skymux.state
 
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PageCheckTest {
@@ -68,5 +73,39 @@ class PageCheckTest {
         skyMuxLoads = true
         old.run()
         assertEquals(Pages.NO_INTERNET, check.update(31_500, "airport"))
+    }
+
+    @Test(timeout = 5_000)
+    fun aDeadNetworkIsKnownWithoutWaitingTwice() {
+        val pool = Executors.newCachedThreadPool()
+        val limit = 300L
+        val answered = CountDownLatch(1)
+        val both = PageCheck({ Thread.sleep(limit); false }, pool, Runnable::run).apply {
+            compareAfterMs = 20
+            onAnswer = answered::countDown
+        }
+        val began = System.nanoTime()
+        both.update(0, "cabin")
+        answered.await()
+        val took = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)
+        assertEquals(Pages.NO_INTERNET, both.update(1, "cabin"))
+        assertTrue("took $took ms", took < 2 * limit)
+        pool.shutdown()
+    }
+
+    @Test(timeout = 5_000)
+    fun aQuickAnswerAsksNobodyElse() {
+        val pool = Executors.newCachedThreadPool()
+        val asked = Collections.synchronizedList(mutableListOf<Boolean>())
+        val answered = CountDownLatch(1)
+        val both = PageCheck({ asked += it; true }, pool, Runnable::run).apply {
+            compareAfterMs = 1_000
+            onAnswer = answered::countDown
+        }
+        both.update(0, "cabin")
+        answered.await()
+        assertEquals(Pages.LOADING, both.update(1, "cabin"))
+        assertEquals(listOf(true), asked.toList())
+        pool.shutdown()
     }
 }

@@ -8,6 +8,9 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.Executor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** What loading a real page found. */
 internal enum class Pages {
@@ -29,6 +32,14 @@ internal class PageCheck(
     private val background: Executor,
     private val main: Executor,
 ) {
+    /** Try without SkyMux too when no answer has come for this long. Null waits until SkyMux has failed. */
+    var compareAfterMs: Long? = null
+
+    /** Called when an answer is in, so that nobody has to look again to see it. */
+    var onAnswer: () -> Unit = {}
+
+    val isChecking: Boolean get() = checking
+
     private var pages = Pages.UNKNOWN
     private var network: Any? = null
     private var nextAt = 0L
@@ -60,12 +71,26 @@ internal class PageCheck(
         checking = true
         val thisRound = round
         background.execute {
+            val without = FutureTask { loads(false) }
             val found = when {
-                loads(true) -> Pages.LOADING
-                loads(false) -> Pages.STUCK
+                loadsThroughSkyMux(without) -> Pages.LOADING
+                without.run { run(); get() } -> Pages.STUCK
                 else -> Pages.NO_INTERNET
             }
             main.execute { if (thisRound == round) finish(now, found) }
+        }
+    }
+
+    /** Lets [without] begin early if this takes long, so that a dead network is known in half the time. */
+    private fun loadsThroughSkyMux(without: FutureTask<Boolean>): Boolean {
+        val wait = compareAfterMs ?: return loads(true)
+        val through = FutureTask { loads(true) }
+        background.execute(through)
+        return try {
+            through.get(wait, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            background.execute(without)
+            through.get()
         }
     }
 
@@ -79,6 +104,7 @@ internal class PageCheck(
         }
         failedOnce = false
         pages = found
+        onAnswer()
     }
 
     companion object {

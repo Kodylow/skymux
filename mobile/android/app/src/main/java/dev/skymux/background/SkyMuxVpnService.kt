@@ -25,6 +25,7 @@ import dev.skymux.state.AppPrefs
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.EngineConfig
 import dev.skymux.state.RealNetwork
+import dev.skymux.state.SwitchPrototype
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
@@ -184,6 +185,7 @@ class SkyMuxVpnService : VpnService() {
         }
 
         FlightMonitor.attach(this)
+        if (SwitchPrototype.of(this) != null) OngoingWatch.attach(this) { FlightNotifications.refreshOngoing(this) }
         worker.execute {
             startTunnelOnWorker()
         }
@@ -370,6 +372,7 @@ class SkyMuxVpnService : VpnService() {
 
     override fun onDestroy() {
         FlightMonitor.detach(this)
+        OngoingWatch.detach()
         stopSkyMux(clearError = VpnState.current != VpnState.State.ERROR)
         try {
             getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkCallback)
