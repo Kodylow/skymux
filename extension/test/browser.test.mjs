@@ -529,7 +529,7 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await sleep(1500);
     assert.deepEqual(asked(), ["/picture.svg?near", "/picture.svg?set"], "only the first screen's before the page is whole");
     await until(() => browser.evaluate("document.querySelector('#near')?.naturalWidth === 300 && document.querySelector('#set').naturalWidth === 300"), "the pictures");
-    await until(() => asked().length === 4, "the rest");
+    await until(() => asked().length === 4, "the rest").catch(() => {}); // The next check says which one is missing.
     await sleep(500);
     assert.deepEqual(asked(), ["/nothing.svg", "/picture.svg?back", "/picture.svg?near", "/picture.svg?set"]);
     assert.deepEqual(await browser.evaluate("[window.told, window.missed]"), [[300], 1]);
