@@ -7,6 +7,7 @@ use crate::mode::{Mode, Status};
 use crate::recorder::ports::{self, PortCheck};
 use crate::recorder::{PortTarget, Targets};
 use serde::Serialize;
+use skymux_core::ConnectFailureReason;
 use skymux_net::parse_server_name;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_rustls::TlsConnector;
 
@@ -27,6 +29,9 @@ const STALE: Duration = Duration::from_secs(10);
 const RETRY: Duration = Duration::from_secs(2);
 /// How often [`Lookout::follow`] reads the counters.
 const LISTEN: Duration = Duration::from_secs(1);
+/// After this long, tries come at a tenth of the time that the trouble has lasted.
+const SLOWEST_RETRY: Duration = Duration::from_secs(60);
+const PATIENT_AFTER: Duration = Duration::from_secs(40);
 const MOST_TRIES: usize = 4;
 /// The pool needs a moment to connect again after the internet returns.
 const RELAY_GRACE: Duration = Duration::from_secs(6);
@@ -44,6 +49,8 @@ pub enum Trouble {
     NoInternet,
     /// The network answers in the name of others until someone signs in.
     SignIn,
+    /// The relay answers, and refuses the pass or token.
+    Refused,
     /// The internet works, and the relay doesn't answer.
     Server,
     /// What was found doesn't fit together.
@@ -78,12 +85,12 @@ fn judge(found: Findings) -> Trouble {
         } => Trouble::Server,
         Findings { proven: true, .. } => Trouble::None,
         Findings {
-            has_network: false, ..
-        } => Trouble::NoNetwork,
-        Findings {
             plain_web: Some(false),
             ..
         } => Trouble::SignIn,
+        Findings {
+            has_network: false, ..
+        } => Trouble::NoNetwork,
         Findings {
             plain_web: None, ..
         } => Trouble::NoInternet,
@@ -111,6 +118,7 @@ struct Seen {
     /// Sent since then, with no answer.
     unanswered_since: Option<Instant>,
     tried_at: Option<Instant>,
+    trouble_since: Option<Instant>,
     running: usize,
     /// When the internet was found working again while the relay still didn't answer.
     internet_since: Option<Instant>,
@@ -119,16 +127,24 @@ struct Seen {
 pub(crate) struct Lookout {
     mode: Mode,
     http_proxy: SocketAddr,
+    /// Whether other hosts may be asked without the relay. They would see this device's own address.
+    may_go_around: bool,
     targets: Targets,
     seen: Mutex<Seen>,
     changed: Notify,
 }
 
 impl Lookout {
-    pub(crate) fn new(mode: Mode, http_proxy: SocketAddr, targets: Targets) -> Arc<Self> {
+    pub(crate) fn new(
+        mode: Mode,
+        http_proxy: SocketAddr,
+        may_go_around: bool,
+        targets: Targets,
+    ) -> Arc<Self> {
         Arc::new(Self {
             mode,
             http_proxy,
+            may_go_around,
             targets,
             seen: Mutex::new(Seen {
                 verdict: Trouble::Checking,
@@ -138,6 +154,7 @@ impl Lookout {
                 proof_at: None,
                 unanswered_since: None,
                 tried_at: None,
+                trouble_since: None,
                 running: 0,
                 internet_since: None,
             }),
@@ -176,6 +193,8 @@ impl Lookout {
 
     /// For a page that just failed: waits for a look that began after the failure.
     pub(crate) async fn explain(self: &Arc<Self>) -> Trouble {
+        // What arrived before the question proves nothing about now.
+        self.look(&self.mode.status().await, Why::Follow);
         let asked = Instant::now();
         let deadline = tokio::time::Instant::now() + TIMEOUT + Duration::from_secs(1);
         loop {
@@ -221,13 +240,29 @@ impl Lookout {
             .unanswered_since
             .is_some_and(|since| now - since > SILENCE);
         let is_cut = is_relay && metrics.healthy_carriers == 0;
+        let is_refused = metrics
+            .last_failure
+            .as_ref()
+            .is_some_and(|f| f.reason == ConnectFailureReason::PassRejected);
+        if is_cut && is_refused {
+            self.set(&mut seen, Trouble::Refused);
+            return Trouble::Refused;
+        }
         if seen.verdict == Trouble::None && (is_silent || is_cut) {
             self.set(&mut seen, Trouble::Checking);
         }
         let is_calm = seen.verdict == Trouble::None;
         let wants =
             why == Why::PageFailed || !is_calm || why == Why::Glance && older(seen.proof_at, STALE);
-        if wants && seen.running < MOST_TRIES && older(seen.tried_at, RETRY) {
+        let lasted = seen
+            .trouble_since
+            .map_or(Duration::ZERO, |since| now - since);
+        let pause = if lasted > PATIENT_AFTER {
+            (lasted / 10).min(SLOWEST_RETRY)
+        } else {
+            RETRY
+        };
+        if wants && seen.running < MOST_TRIES && older(seen.tried_at, pause) {
             seen.tried_at = Some(now);
             seen.running += 1;
             let is_light = is_calm && why != Why::PageFailed;
@@ -237,6 +272,11 @@ impl Lookout {
     }
 
     fn set(&self, seen: &mut Seen, verdict: Trouble) {
+        if verdict == Trouble::None {
+            seen.trouble_since = None;
+        } else {
+            seen.trouble_since.get_or_insert_with(Instant::now);
+        }
         if seen.verdict != verdict {
             seen.verdict = verdict;
             self.changed.notify_waiters();
@@ -245,7 +285,12 @@ impl Lookout {
 
     async fn try_once(self: Arc<Self>, began: Instant, is_light: bool) {
         // Enough while nothing is odd. A network that fakes this answer shows itself at the next page.
-        let is_fine = is_light && ports::check_portal(&self.targets, SILENCE).await == Some(true);
+        let is_fine = is_light
+            && if self.may_go_around {
+                ports::check_portal(&self.targets, SILENCE).await == Some(true)
+            } else {
+                self.works_through().await
+            };
         let found = if is_fine {
             FINE
         } else {
@@ -280,14 +325,30 @@ impl Lookout {
     }
 
     async fn find(&self) -> Findings {
+        if !self.may_go_around {
+            let works = self.works_through().await;
+            return Findings {
+                has_network: has_network(),
+                plain_web: Some(true),
+                proven: works,
+                through: Some(works),
+            };
+        }
         let proven = async {
-            // The first of two that proves itself is enough.
-            let (a, b) = (self.proves(0), self.proves(1));
-            tokio::pin!(a, b);
-            tokio::select! {
-                yes = &mut a => yes || b.await,
-                yes = &mut b => yes || a.await,
+            // The first that proves itself is enough.
+            let mut tries = JoinSet::new();
+            for target in &self.targets.ports {
+                let (target, tls) = (target.clone(), self.targets.tls.clone());
+                tries.spawn(async move {
+                    ports::check(target, tls, TIMEOUT).await.result == PortCheck::Works
+                });
             }
+            while let Some(works) = tries.join_next().await {
+                if works.unwrap_or(false) {
+                    return true;
+                }
+            }
+            false
         };
         let through = async {
             match self.mode {
@@ -328,14 +389,6 @@ impl Lookout {
         }
     }
 
-    async fn proves(&self, which: usize) -> bool {
-        let Some(target) = self.targets.ports.get(which) else {
-            return false;
-        };
-        let tls = self.targets.tls.clone();
-        ports::check(target.clone(), tls, TIMEOUT).await.result == PortCheck::Works
-    }
-
     /// The same as a browser does for a page.
     async fn works_through(&self) -> bool {
         let Some(target) = self.targets.ports.first() else {
@@ -371,7 +424,7 @@ fn has_network() -> bool {
     .any(|(here, there)| UdpSocket::bind(here).is_ok_and(|socket| socket.connect(there).is_ok()))
 }
 
-/// Two hosts of different companies, and the plain page that networks answer themselves.
+/// Three hosts of different companies, and the plain page that networks answer themselves.
 pub(crate) fn targets() -> Targets {
     let https = |host: &str| PortTarget {
         host: host.to_string(),
@@ -379,7 +432,11 @@ pub(crate) fn targets() -> Targets {
         ssh: false,
     };
     Targets {
-        ports: vec![https("one.one.one.one"), https("www.google.com")],
+        ports: vec![
+            https("one.one.one.one"),
+            https("www.google.com"),
+            https("www.apple.com"),
+        ],
         ..Targets::default()
     }
 }
@@ -428,5 +485,57 @@ mod tests {
             ..internet
         };
         assert_eq!(judge(found), Trouble::None);
+    }
+
+    /// Answers every plain request with `reply`, and hangs up on everything else.
+    async fn network(reply: &'static str) -> Targets {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut start = [0; 3];
+                if stream.read_exact(&mut start).await.is_ok() && &start == b"GET" {
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                }
+            }
+        });
+        let host = "127.0.0.1".to_string();
+        Targets {
+            portal_host: host.clone(),
+            portal_port: port,
+            ports: vec![PortTarget {
+                host,
+                port,
+                ssh: false,
+            }],
+            ..Targets::default()
+        }
+    }
+
+    async fn explain(reply: &'static str) -> Trouble {
+        let mode = Mode::from(Arc::new(crate::direct::DirectAccelerator::new()));
+        let nowhere = SocketAddr::from(([127, 0, 0, 1], 9));
+        Lookout::new(mode, nowhere, true, network(reply).await)
+            .explain()
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_failed_page_gets_a_cause_from_a_look_of_its_own() {
+        let portal = "HTTP/1.1 302 Found\r\nLocation: http://wifi.test/\r\n\r\n";
+        assert_eq!(explain(portal).await, Trouble::SignIn);
+        // A network that fakes the plain answer still proves nothing.
+        let faked = explain("HTTP/1.1 204 No Content\r\n\r\n").await;
+        assert!(matches!(faked, Trouble::Unsure | Trouble::NoNetwork));
+        assert_ne!(explain("").await, Trouble::None);
+    }
+
+    #[tokio::test]
+    async fn asks_nobody_outside_when_everything_has_to_go_through_the_relay() {
+        let mode = Mode::from(Arc::new(crate::direct::DirectAccelerator::new()));
+        let nowhere = SocketAddr::from(([127, 0, 0, 1], 9));
+        let targets = network("HTTP/1.1 302 Found\r\n\r\n").await;
+        let found = Lookout::new(mode, nowhere, false, targets).explain().await;
+        assert!(matches!(found, Trouble::Unsure | Trouble::NoNetwork));
     }
 }

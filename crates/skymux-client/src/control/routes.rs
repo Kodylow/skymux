@@ -175,7 +175,10 @@ where
             }
             let status = state.mode.status().await;
             let resp = StatusResponse {
-                trouble: state.lookout.glance(&status),
+                // Looking may ask the internet, so only for a page that shows it.
+                trouble: raw_target
+                    .ends_with("?trouble")
+                    .then(|| state.lookout.glance(&status)),
                 status,
                 http_port: state.proxies.http.port(),
             };

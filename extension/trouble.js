@@ -8,6 +8,7 @@ const SIGN_IN_PAGE = "http://connectivitycheck.gstatic.com/generate_204";
 const about = new URLSearchParams(location.hash.slice(1));
 const url = about.get("url");
 const returns = about.has("returns");
+if (!/^https?:/.test(url)) throw new Error("not a page");
 const site = new URL(url).host.replace(/^www\./, "");
 const $ = (id) => document.getElementById(id);
 const back = `Your page opens by itself when it's back.`;
@@ -15,11 +16,12 @@ const back = `Your page opens by itself when it's back.`;
 /** Cause, what happens next, and the one thing to do. */
 const WORDS = {
   no_network: ["This computer isn't on any network", returns ? `Connect it to the Wi-Fi. ${back}` : "Connect it to the Wi-Fi."],
-  no_internet: ["This Wi-Fi has no internet right now", `It isn't ${site} or SkyMux.${returns ? ` ${back}` : ""}`],
+  no_internet: ["This Wi-Fi has no internet right now", `Nothing answers, with or without SkyMux.${returns ? ` ${back}` : ""}`],
   sign_in: ["This Wi-Fi wants you to sign in", returns ? "Your page opens by itself once you have." : "", "Open the sign-in page", SIGN_IN_PAGE],
+  refused: ["The SkyMux server refused your pass", "Turn SkyMux off to go on now, or connect it again with a new code."],
   server: ["The SkyMux server doesn't answer", "The internet works without it. Turn SkyMux off to go on now."],
-  none: [`${site} doesn't answer`, "The internet and SkyMux work with other sites."],
-  unsure: ["Something is wrong, and it isn't clear what", "Parts of the internet answer, others don't."],
+  none: [`${site} didn't open`, "Another site just answered through SkyMux, so it's probably this one."],
+  unsure: ["Something is wrong, and it isn't clear what", ""],
 };
 
 async function open() {
@@ -39,8 +41,6 @@ function show(trouble) {
   $("act").textContent = act;
   $("act").href = to;
   $("act").target = to === url ? "" : "_blank";
-  // While the page opens by itself, the button would only promise what already happens.
-  $("act").hidden = returns && (trouble === "no_internet" || trouble === "no_network");
 }
 
 $("page").textContent = url;
@@ -54,6 +54,7 @@ const first = about.get("trouble");
 show(first);
 if (returns && first !== "none") {
   while (true) {
+    if (document.hidden) await new Promise((done) => document.addEventListener("visibilitychange", done, { once: true }));
     const trouble = await findTrouble();
     if (trouble === "none") {
       await open();

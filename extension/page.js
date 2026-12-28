@@ -13,8 +13,6 @@
   const MOST_PAGES_OF_WORDS = 36;
   const SETTLE_MS = 1000;
   const send = (message) => chrome.runtime.sendMessage(message).catch(() => {});
-  // A page that says why nothing opens must not take the place of a form on its way.
-  addEventListener("formdata", () => send({ sendsForm: true }), true);
 
   let port = null;
   let guesses = 0;

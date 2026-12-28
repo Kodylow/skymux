@@ -24,16 +24,17 @@ const TROUBLE = {
   none: ["On", ""],
   checking: ["No answer yet", "Finding out why."],
   no_network: ["This computer isn't on any network", "Connect it to the Wi-Fi."],
-  no_internet: ["This Wi-Fi has no internet right now", "It isn't this computer, the site or SkyMux. Pages load again when the Wi-Fi does."],
+  no_internet: ["This Wi-Fi has no internet right now", "Nothing answers, with or without SkyMux. Pages load again when the Wi-Fi does."],
   sign_in: ["This Wi-Fi wants you to sign in", ""],
+  refused: ["Your pass or token was refused", "Connect again with a new code."],
   server: ["The SkyMux server doesn't answer", "The internet works without it. To go on now, run skymux connect --direct."],
-  unsure: ["Something is wrong, and it isn't clear what", "Parts of the internet answer. For a longer check, run skymux fix."],
+  unsure: ["Something is wrong, and it isn't clear what", "For a longer check, run skymux fix."],
 };
 async function show() {
   if (isQuiet && document.hidden) return;
   let state = "SkyMux is off", detail = "Start it again with skymux connect.", express = false;
   try {
-    const reply = await fetch("/status", { signal: AbortSignal.timeout(5000) });
+    const reply = await fetch(isQuiet ? "/status?trouble" : "/status", { signal: AbortSignal.timeout(5000) });
     if (!reply.ok) return;
     const now = await reply.json();
     const isOn = now.healthy_carriers > 0;

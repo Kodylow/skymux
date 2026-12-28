@@ -696,4 +696,39 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await sleep(400);
     assert.equal((await browser.inExtension(onTop)).copy, false, "no copy after deleting");
   });
+
+  test("says whose fault it is, and opens the page once the connection is back", async (browser) => {
+    const prototype = (trouble) => browser.inWorker(`chrome.storage.local.set({ prototype: { trouble: "${trouble}" } })`);
+    const isOurs = (target) => target.url.startsWith(`${ID}/trouble.html`);
+    const cause = () => browser.evaluate("document.querySelector('#cause')?.textContent", isOurs);
+    try {
+      PAGES["/hangs-up"] = { serve: (request) => request.socket.destroy() };
+      browser.skymux.more = { trouble: "none" };
+      await browser.open("/");
+      // Off by default: the browser's own page stays.
+      await browser.open("/hangs-up");
+      await sleep(1000);
+      assert.equal((await browser.targets()).some(isOurs), false);
+
+      await prototype("answer");
+      await browser.open("/");
+      await browser.open("/hangs-up");
+      await until(async () => (await browser.targets()).some(isOurs), "our page");
+      assert.equal(await until(cause, "the cause"), "news.test didn't open");
+      assert.equal(await browser.evaluate("document.querySelector('#cause').getAttribute('role')", isOurs), "status");
+
+      await prototype("return");
+      browser.skymux.more = { trouble: "no_internet" };
+      await browser.open("/");
+      await browser.open("/hangs-up");
+      await until(async () => (await browser.targets()).some(isOurs), "our page again");
+      assert.equal(await until(cause, "the cause"), "This Wi-Fi has no internet right now");
+      PAGES["/hangs-up"] = "<title>Back</title><p>Here it is.</p>";
+      browser.skymux.more = { trouble: "none" };
+      await until(() => browser.evaluate("document.title === 'Back'").catch(() => false), "the page by itself");
+    } finally {
+      browser.skymux.more = {};
+      delete PAGES["/hangs-up"];
+    }
+  });
 });

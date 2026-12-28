@@ -362,9 +362,10 @@ fn say_trouble(now: Trouble) {
             Trouble::None | Trouble::Checking => "Working again.",
             Trouble::NoNetwork => "This computer isn't on any network.",
             Trouble::NoInternet =>
-                "This Wi-Fi has no internet right now. It isn't this computer or SkyMux.",
+                "This Wi-Fi has no internet right now. Nothing answers, with or without SkyMux.",
             Trouble::SignIn =>
                 "This Wi-Fi wants you to sign in: http://connectivitycheck.gstatic.com/generate_204",
+            Trouble::Refused => "Your pass or token was refused. Connect again with a new code.",
             Trouble::Server => "The SkyMux server doesn't answer. The internet works without it.",
             Trouble::Unsure => "Something is wrong, and it isn't clear what. Try: skymux fix",
         }

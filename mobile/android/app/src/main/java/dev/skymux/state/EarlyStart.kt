@@ -60,7 +60,7 @@ internal object EarlyStart {
         val store = CredentialStore(context)
         val internet = Internet.now(context.getSystemService(ConnectivityManager::class.java))
         return store.getMode() == CredentialStore.MODE_RELAY && store.hasRelay() && internet == Internet.WORKING &&
-            !AppPrefs(context).passEnded()
+            !AppPrefs(context).passEnded() && AppPrefs(context).vpnNoticeAccepted
     }
 
     private fun call(work: SkyMuxBridge.() -> Unit) = try {

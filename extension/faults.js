@@ -6,7 +6,6 @@
 
 const TROUBLE_URL = "http://127.0.0.1:19840/trouble";
 const PATIENCE_MS = 5000; // A page over a slow satellite has started to arrive by then.
-const FORM_MS = 60_000;
 /** Errors that say nothing about who failed. */
 const NO_ANSWER =
   /^net::ERR_(?:NAME_NOT_RESOLVED|TIMED_OUT|CONNECTION_\w+|TUNNEL_CONNECTION_FAILED|EMPTY_RESPONSE|INTERNET_DISCONNECTED|ADDRESS_UNREACHABLE|NETWORK_\w+|HTTP2_PING_FAILED|QUIC_PROTOCOL_ERROR)$/;
@@ -26,8 +25,9 @@ export async function findTrouble() {
 export function explainFailures(chosen) {
   /** Tab to the page it is waiting for. */
   const waiting = new Map();
-  /** Tab to when a form was sent there. Opening its address again would lose what was typed. */
-  const forms = new Map();
+  // Opening a form's address again would lose what was typed, so a tab that sends one keeps the browser's
+  // own page. Kept in the session, because the browser may stop this worker while a page loads.
+  const formKey = (tab) => `form-${tab}`;
 
   /** Tab to the page that it was last told about, until the reader asks for that page again. */
   const told = new Map();
@@ -40,10 +40,10 @@ export function explainFailures(chosen) {
   }
 
   const isTopPage = ({ frameId, url }) => frameId === 0 && /^https?:/.test(url);
-  const sentForm = (tab) => Date.now() - (forms.get(tab) ?? 0) < FORM_MS;
+  const sentForm = async (tab) => Boolean((await chrome.storage.session.get(formKey(tab)))[formKey(tab)]);
 
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (message.sendsForm && sender.tab) forms.set(sender.tab.id, Date.now());
+    if (message.sendsForm && sender.tab) chrome.storage.session.set({ [formKey(sender.tab.id)]: true });
     if (message.asksAgain && sender.tab) told.delete(sender.tab.id);
   });
 
@@ -53,7 +53,7 @@ export function explainFailures(chosen) {
     waiting.set(page.tabId, mine);
     if (!isTopPage(page) || (await chosen()) !== "return") return;
     await new Promise((done) => setTimeout(done, PATIENCE_MS));
-    while (waiting.get(page.tabId) === mine && !sentForm(page.tabId)) {
+    while (waiting.get(page.tabId) === mine && !(await sentForm(page.tabId))) {
       const trouble = await findTrouble();
       if (waiting.get(page.tabId) !== mine || trouble === null) return;
       if (!["none", "checking", "unsure"].includes(trouble)) {
@@ -66,11 +66,13 @@ export function explainFailures(chosen) {
   chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url }) => {
     if (frameId !== 0) return;
     waiting.delete(tabId);
-    if (isTopPage({ frameId, url }) && url !== told.get(tabId)) told.delete(tabId);
+    if (!isTopPage({ frameId, url })) return;
+    told.delete(tabId);
+    chrome.storage.session.remove(formKey(tabId));
   });
   chrome.tabs.onRemoved.addListener((tab) => {
     waiting.delete(tab);
-    forms.delete(tab);
+    chrome.storage.session.remove(formKey(tab));
     told.delete(tab);
   });
 
@@ -80,7 +82,7 @@ export function explainFailures(chosen) {
     const isWrong = WRONG_ANSWER.test(page.error);
     if (!isWrong && !NO_ANSWER.test(page.error)) return;
     const prototype = await chosen();
-    if (!prototype || sentForm(page.tabId)) return;
+    if (!prototype || (await sentForm(page.tabId))) return;
     // The reader went back from our page and met the failed one again. Go on to the one before.
     if (told.get(page.tabId) === page.url) return chrome.tabs.goBack(page.tabId).catch(() => {});
     const trouble = await findTrouble();

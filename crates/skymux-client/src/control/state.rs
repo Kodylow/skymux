@@ -22,5 +22,6 @@ pub(crate) struct StatusResponse {
     /// Where the HTTP proxy listens, which also serves Express pages.
     pub(crate) http_port: u16,
     /// Why nothing loads, if anything is wrong.
-    pub(crate) trouble: Trouble,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) trouble: Option<Trouble>,
 }

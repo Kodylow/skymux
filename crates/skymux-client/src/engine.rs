@@ -172,7 +172,7 @@ impl Engine {
         if let Some(roots) = cfg.check_roots {
             targets.tls = Arc::new(full_handshake_config(roots));
         }
-        let lookout = Lookout::new(mode.clone(), proxies.http, targets);
+        let lookout = Lookout::new(mode.clone(), proxies.http, !cfg.always_relay, targets);
         if let Some((listener, _)) = control {
             let state = Arc::new(ControlServerState {
                 lookout: lookout.clone(),

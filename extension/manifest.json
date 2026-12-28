@@ -9,7 +9,8 @@
   "host_permissions": ["https://*/*", "http://127.0.0.1:19840/*"],
   "background": { "service_worker": "background.js", "type": "module" },
   "content_scripts": [
-    { "matches": ["https://*/*"], "js": ["links.js", "page.js"], "run_at": "document_idle" }
+    { "matches": ["https://*/*"], "js": ["links.js", "page.js"], "run_at": "document_idle" },
+    { "matches": ["https://*/*"], "js": ["forms.js"], "run_at": "document_start" }
   ],
   "action": { "default_popup": "popup.html", "default_title": "SkyMux Read Ahead" },
   "icons": { "16": "icons/16.png", "32": "icons/32.png", "48": "icons/48.png", "128": "icons/128.png" }
