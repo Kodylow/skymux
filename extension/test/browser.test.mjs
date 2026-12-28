@@ -42,7 +42,7 @@ const PAGES = {
     [...Array(30).keys()].map((n) => `<img src="/picture.svg?${n}" class="${n % 7 ? "none" : ""}"><p>Paragraph ${n}: ${"words of the story ".repeat(12)}</p>`).join("") + "</body>"),
   "/layout.css": slow("text/css", ".top { position: fixed; top: 0; height: 80px; width: 100%; background: #eee } nav { height: 700px } .none { display: none } html { scroll-behavior: smooth }"),
   "/pictures": `<!doctype html><html><head><title>Pictures</title><link rel="stylesheet" href="/back.css"></head><body><h1>Pictures</h1><p>${"Some words. ".repeat(30)}</p>
-    <div id="back"></div><img id="near" src="/picture.svg?near" onerror="window.failed = true" alt=""><picture><source srcset="/picture.svg?set"><img id="set" alt=""></picture>
+    <div id="back"></div><img id="near" width="300" height="200" src="/picture.svg?near" onload="window.told = [...(window.told ?? []), this.naturalWidth]" onerror="window.told = 'failed'" alt=""><picture><source srcset="/picture.svg?set"><img id="set" alt=""></picture>
     <script src="/slow.js"></script><div style="height: 9000px"></div><img id="far" src="/picture.svg?far" alt=""><img id="gone" src="/nothing.svg" alt="" onerror="window.missed = 1 + (window.missed ?? 0)" style="position: absolute; top: 0"></body></html>`,
   "/back.css": { body: "#back { height: 40px; background: url(/picture.svg?back) }", headers: { "content-type": "text/css" } },
   "/picture.svg": { body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"><rect width="300" height="200"/></svg>`, headers: { "content-type": "image/svg+xml", "cache-control": "max-age=600" } },
@@ -511,13 +511,14 @@ describe("in Chromium", { concurrency: 3 }, () => {
     await until(() => browser.inWorker("chrome.scripting.getRegisteredContentScripts({ ids: ['pictures'] }).then((all) => all.length)"), "pictures to wait");
     browser.requests.length = 0;
     await browser.open("/pictures");
-    await sleep(1500);
     const asked = () => browser.requests.map(({ path }) => path).filter((path) => /svg/.test(path)).sort();
-    assert.deepEqual(asked(), [], "none before the page is there");
+    await sleep(1500);
+    assert.deepEqual(asked(), ["/picture.svg?near", "/picture.svg?set"], "only the first screen's before the page is whole");
     await until(() => browser.evaluate("document.querySelector('#near')?.naturalWidth === 300 && document.querySelector('#set').naturalWidth === 300"), "the pictures");
-    await sleep(1000);
+    await until(() => asked().length === 4, "the rest");
+    await sleep(500);
     assert.deepEqual(asked(), ["/nothing.svg", "/picture.svg?back", "/picture.svg?near", "/picture.svg?set"]);
-    assert.deepEqual(await browser.evaluate("[window.failed ?? false, window.missed]"), [false, 1]);
+    assert.deepEqual(await browser.evaluate("[window.told, window.missed]"), [[300], 1]);
     await browser.evaluate("document.querySelector('#far').scrollIntoView()");
     await until(() => browser.evaluate("document.querySelector('#far').naturalWidth === 300"), "the far one");
     assert.equal(await browser.inWorker("chrome.declarativeNetRequest.getSessionRules().then((all) => all.length)"), 0);
@@ -528,7 +529,7 @@ describe("in Chromium", { concurrency: 3 }, () => {
     browser.requests.length = 0;
     await browser.open("/pictures");
     await sleep(1000);
-    assert.ok(asked().includes("/picture.svg?near"), "nothing waits on a fast connection");
+    assert.equal(await browser.evaluate("document.querySelector('#near')?.naturalWidth"), 300, "nothing waits on a fast connection");
   });
 
   test("leaves pages as they are on a fast connection or when turned off", async (browser) => {

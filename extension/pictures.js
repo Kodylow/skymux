@@ -7,16 +7,19 @@
   let isHeld = true;
   const waiting = new Set();
   const done = new WeakSet();
-  // The page must not take a picture that waits for one that is missing.
-  const onError = (event) => {
+  // The page must not take the empty picture for the real one, nor one that a rule of the site stopped
+  // for one that is missing.
+  const onAnswer = (event) => {
     const { target } = event;
     if (!(target instanceof HTMLImageElement) || !target.currentSrc.startsWith("https:")) return;
-    if (done.has(target)) return; // It really is missing.
+    if (done.has(target)) return; // This time it is the site's own answer.
+    if (event.type === "load" && target.naturalWidth * target.naturalHeight !== 1) return;
     event.stopImmediatePropagation();
     if (isHeld) waiting.add(target);
     else again(target);
   };
-  addEventListener("error", onError, true);
+  // Not on the window, which hears of no load but its own.
+  for (const type of ["load", "error"]) document.addEventListener(type, onAnswer, true);
 
   function again(image) {
     if (done.has(image)) return;
@@ -27,7 +30,26 @@
     else image.srcset = image.srcset;
   }
 
-  /** Pictures from style sheets. The browser remembers a refusal until the rule is read again. */
+  const stylesAreIn = () => document.body && [...document.querySelectorAll("head link[rel~=stylesheet i]")].every((link) => link.sheet || link.disabled || !matchMedia(link.media).matches);
+
+  /** Those on the first screen come as soon as the page has a shape, not only when all of it is there. */
+  async function firstScreen() {
+    const near = stylesAreIn() ? [...waiting].filter(isOnFirstScreen) : [];
+    if (near.length) await chrome.runtime.sendMessage({ pictures: near.map((image) => image.currentSrc) }).catch(() => {});
+    if (!isHeld) return;
+    for (const image of near) {
+      waiting.delete(image);
+      again(image);
+    }
+    setTimeout(firstScreen, 100);
+  }
+  function isOnFirstScreen(image) {
+    const { top, bottom } = image.getBoundingClientRect();
+    return top < innerHeight && bottom >= 0 && image.checkVisibility();
+  }
+  setTimeout(firstScreen, 100);
+
+  /** Pictures from style sheets. The browser remembers the empty one until the rule is read again. */
   function backgroundsAgain() {
     const reread = (rules) => {
       for (const rule of rules) {
@@ -67,9 +89,9 @@
     isHeld = false;
     for (const image of waiting) again(image);
     waiting.clear();
-    // What was refused a moment ago is still being told to the page.
+    // The page is still being told about the last empty ones.
     setTimeout(() => {
-      removeEventListener("error", onError, true);
+      for (const type of ["load", "error"]) document.removeEventListener(type, onAnswer, true);
       backgroundsAgain();
     }, 300);
   }

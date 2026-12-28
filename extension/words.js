@@ -88,8 +88,8 @@
   function settle() {
     if (over || stays) return;
     if (bar && !body.inert) keepOut();
-    if (!missesStyles() && (document.readyState !== "loading" || body.innerText.trim())) finish();
-    else setTimeout(settle, 50);
+    if (!missesStyles() && (document.readyState !== "loading" || (body.innerText.trim() && lineIsThere()))) finish();
+    else setTimeout(settle, host && way === "line" ? 200 : 50);
   }
   const giveUp = setTimeout(() => finish(true), GIVE_UP_MS);
 
@@ -167,11 +167,11 @@
     return at;
   }
 
-  /** Puts the line being read where it was, and keeps it there while the page still moves. */
-  function keepLine() {
+  /** Where the page has the line being read: { twin, share, y, isSame }. Null if there is nothing to keep. */
+  function findLine() {
     const isElsewhere = scrollY > 0 || location.hash; // The browser went back to a place in the page.
     const at = !(isElsewhere && shown.scrollTop === 0) && reading();
-    if (!at) return;
+    if (!at) return null;
     const blocks = new Map();
     for (const part of document.querySelectorAll(BLOCK)) {
       if (part.matches("script,style,template,textarea,title") || part.querySelector(BLOCK) || !part.getClientRects().length) continue;
@@ -180,49 +180,70 @@
       if (blocks.has(text)) blocks.get(text).push(part);
       else blocks.set(text, [part]);
     }
-    // The page may leave out or change what its first version said. Then the nearest words count.
     const parts = [...shown.children];
     const from = parts.indexOf(at.part);
+    // A headline may stand in several places.
     const find = (part) => part && blocks.get(plain(part))?.[parts.slice(0, parts.indexOf(part)).filter((other) => plain(other) === plain(part)).length];
-    let mark = null;
-    for (let step = 0; !mark && step < parts.length; step++) {
-      for (const part of step ? [parts[from - step], parts[from + step]] : [at.part]) {
+    const same = find(at.part);
+    if (same) return { twin: same, share: at.share, y: at.y, isSame: true };
+    // The page may leave out or change what its first version said. Then the nearest words count.
+    for (let step = 1; step < parts.length; step++) {
+      for (const part of [parts[from - step], parts[from + step]]) {
         const twin = find(part);
-        if (!twin) continue;
-        const box = part.getBoundingClientRect();
-        mark = part === at.part ? { twin, share: at.share, y: at.y } : { twin, share: 0, y: box.top };
-        break;
+        if (twin) return { twin, share: 0, y: part.getBoundingClientRect().top, isSame: false };
       }
     }
+    return null;
+  }
+
+  function scrollerOf(part) {
+    let scroller = part.parentElement;
+    while (scroller && !(/auto|scroll/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight + 1)) scroller = scroller.parentElement;
+    return !scroller || scroller === document.body || scroller === root ? (document.scrollingElement ?? root) : scroller;
+  }
+  const distance = ({ twin, share, y }) => {
+    const box = twin.getBoundingClientRect();
+    return box.top + share * box.height - y;
+  };
+
+  /** Whether the part of the page that has arrived reaches far enough to put the line in its place. */
+  function lineIsThere() {
+    if (way !== "line" || !host) return true;
+    const mark = findLine();
+    if (!mark?.isSame) return false;
+    const { scrollTop, scrollHeight, clientHeight } = scrollerOf(mark.twin);
+    return scrollTop + distance(mark) <= scrollHeight - clientHeight;
+  }
+
+  /** Puts the line being read where it was, and keeps it there while the page still moves. */
+  function keepLine() {
+    const mark = findLine();
     if (!mark) return;
+    const { twin } = mark;
     if (document.activeElement === host) {
       // The keyboard and a screen reader go on from here, too.
-      mark.twin.tabIndex = -1;
-      mark.twin.focus({ preventScroll: true });
+      twin.tabIndex = -1;
+      twin.focus({ preventScroll: true });
     }
-    let scroller = mark.twin.parentElement;
-    while (scroller && !(/auto|scroll/.test(getComputedStyle(scroller).overflowY) && scroller.scrollHeight > scroller.clientHeight + 1)) scroller = scroller.parentElement;
-    if (!scroller || scroller === document.body || scroller === root) scroller = document.scrollingElement ?? root;
-    let y = mark.y;
+    const scroller = scrollerOf(twin);
     const place = () => {
-      const box = mark.twin.getBoundingClientRect();
-      const off = box.top + mark.share * box.height - y;
+      const off = distance(mark);
       if (Math.abs(off) > 1) scroller.scrollBy({ top: off, behavior: "instant" });
     };
     place();
     host.remove();
     // A bar that the site keeps at the top must not cover the line.
-    const box = mark.twin.getBoundingClientRect();
-    const cover = document.elementFromPoint(box.left + 8, Math.max(1, y - 12));
-    if (cover && !cover.contains(mark.twin) && !mark.twin.contains(cover)) {
+    let cover = document.elementFromPoint(twin.getBoundingClientRect().left + 8, Math.max(1, mark.y - 12));
+    while (cover && !/fixed|sticky/.test(getComputedStyle(cover).position)) cover = cover.parentElement;
+    if (cover && !cover.contains(twin)) {
       const { bottom } = cover.getBoundingClientRect();
-      if (bottom > y - 24 && bottom < innerHeight / 3) y = bottom + 32;
+      if (bottom > mark.y - 24 && bottom < innerHeight / 3) mark.y = bottom + 32;
     }
     const until = performance.now() + KEEP_LINE_MS;
     const theirs = new AbortController();
     for (const name of ["wheel", "touchstart", "pointerdown", "keydown"]) addEventListener(name, () => theirs.abort(), { capture: true, passive: true, signal: theirs.signal });
     const keep = () => {
-      if (theirs.signal.aborted || performance.now() > until || !mark.twin.isConnected) return theirs.abort();
+      if (theirs.signal.aborted || performance.now() > until || !twin.isConnected) return theirs.abort();
       place();
       requestAnimationFrame(keep);
     };
