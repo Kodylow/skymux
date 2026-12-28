@@ -42,7 +42,7 @@ Needs Android 10 or newer.
 
 **Browse** in the app opens a small browser that [loads the next page while you read](docs/read-ahead.md#on-android).
 
-Before a trip, turn on **Pack for me** under **Express pages** to have pages to read offline.
+Before a trip, turn on **Pack before a flight** under **Express pages** to have pages to read offline.
 
 ### Mac
 

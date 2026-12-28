@@ -498,7 +498,7 @@ describe("in Chromium", { concurrency: 3 }, () => {
     const popup = (target) => target.url === `${ID}/popup.html`;
     const openPopup = async () => {
       await browser.inWorker("chrome.tabs.create({ url: 'popup.html', active: false }).then(({ id }) => id)");
-      await until(() => browser.evaluate("document.querySelector('#loaded')?.textContent !== ''", popup).catch(() => false), "the popup");
+      await until(() => browser.evaluate("document.querySelector('#today')?.textContent !== ''", popup).catch(() => false), "the popup");
       await sleep(300);
     };
     await browser.open("/form?a=1&b=2");

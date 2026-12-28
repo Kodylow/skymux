@@ -71,4 +71,25 @@
         style="@style/Button.Text"
         android:layout_marginTop="8dp"
         android:text="@string/report_share" />
+
+    <LinearLayout 
+        style="@style/Card"
+        android:layout_marginTop="24dp">
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/shake_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/shake"
+            android:summary="@string/shake_text">
+
+            <Switch
+                android:id="@+id/shake_switch"
+                style="@style/SwitchSmall"
+                android:contentDescription="@string/shake"
+                android:saveEnabled="false"
+                android:textOff="@string/turn_off"
+                android:textOn="@string/turn_on" />
+        </dev.skymux.screens.RowView>
+    </LinearLayout>
 </merge>

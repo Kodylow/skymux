@@ -137,13 +137,5 @@
             android:icon="@drawable/ic_globe"
             android:title="@string/browse"
             app:opensScreen="true" />
-
-        <dev.skymux.screens.RowView
-            android:id="@+id/details_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:icon="@drawable/ic_list"
-            android:title="@string/details"
-            app:opensScreen="true" />
     </LinearLayout>
 </LinearLayout>

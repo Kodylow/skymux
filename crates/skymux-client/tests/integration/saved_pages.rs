@@ -403,7 +403,7 @@ async fn a_computer_packs_the_stories_of_a_picked_page_by_itself() {
     assert!(device
         .get("/")
         .await
-        .contains("<h2>Pack before a flight</h2>"));
+        .contains("<span>Pack before a flight<small>"));
     assert_eq!(*asked.lock().unwrap(), ["/"], "packed without being asked");
 
     let answer = device.press_own("/pack", "on=on&links=on").await;

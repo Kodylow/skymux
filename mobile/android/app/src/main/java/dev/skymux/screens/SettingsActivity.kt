@@ -10,7 +10,7 @@ import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.view.View
 import android.widget.EditText
-import android.widget.RadioGroup
+import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import dev.skymux.BuildConfig
@@ -30,10 +30,11 @@ import java.time.ZoneId
 
 class SettingsActivity : Page() {
     private lateinit var mobileData: MobileDataPlan
-    private val flightChoices = mapOf(
-        R.id.flights_off to FlightMode.OFF,
-        R.id.flights_ask to FlightMode.ASK,
-        R.id.flights_auto to FlightMode.AUTO,
+    private var showsAdvanced = false
+    private val flightChoices = listOf(
+        FlightMode.OFF to R.string.flights_off,
+        FlightMode.ASK to R.string.flights_ask,
+        FlightMode.AUTO to R.string.flights_auto,
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,23 +43,19 @@ class SettingsActivity : Page() {
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
         onTap(R.id.direct_row) { showDirectSites() }
         onTap(R.id.report_row) { open(ReportActivity::class.java) }
-        onTap(R.id.phone_test_row) { open(PhoneTestActivity::class.java) }
+        onTap(R.id.details_row) { open(DetailsActivity::class.java) }
         onTap(R.id.privacy) { openWeb(PRIVACY_URL) }
         onTap(R.id.notifications_allow) { allowNotifications() }
 
-        val flights = findViewById<RadioGroup>(R.id.flights)
-        flights.check(flightChoices.entries.first { it.value == FlightMemory.mode(this) }.key)
-        flights.setOnCheckedChangeListener { _, id ->
-            FlightAssist.setMode(this, flightChoices.getValue(id))
-            showNotificationNotice()
-        }
+        onTap(R.id.flights_row) { chooseFlights() }
+        onTap(R.id.advanced_toggle) { showAdvanced(!showsAdvanced) }
+        showAdvanced(savedInstanceState?.getBoolean(KEY_ADVANCED) ?: false)
 
         mobileData = MobileDataPlan(this)
         onTap(R.id.mobile_limit_row) { chooseMobileLimit() }
 
         val prefs = AppPrefs(this)
         val store = CredentialStore(this)
-        toggle(R.id.shake_row, R.id.shake_switch, prefs.shakeToReport) { prefs.shakeToReport = it }
         toggle(R.id.share_row, R.id.share_switch, prefs.shareLearning == true, ::chooseSharing)
         toggle(R.id.always_row, R.id.always_switch, prefs.alwaysBoost) { prefs.alwaysBoost = it }
         toggle(R.id.names_row, R.id.names_switch, prefs.fastNames, ::chooseFastNames)
@@ -66,13 +63,45 @@ class SettingsActivity : Page() {
             getString(R.string.version, BuildConfig.VERSION_NAME)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_ADVANCED, showsAdvanced)
+    }
+
+    private fun showAdvanced(show: Boolean) {
+        showsAdvanced = show
+        findViewById<Button>(R.id.advanced_toggle).setText(if (show) R.string.advanced_hide else R.string.advanced_show)
+        findViewById<View>(R.id.advanced).show(show)
+    }
+
     override fun onStart() {
         super.onStart()
         showBoost()
+        showFlights()
         showDirectRow()
         showMobileData()
         showNotificationNotice()
         showNames()
+    }
+
+    private fun showFlights() {
+        val mode = FlightMemory.mode(this)
+        findViewById<RowView>(R.id.flights_row).summary = getString(flightChoices.first { it.first == mode }.second)
+    }
+
+    private fun chooseFlights() {
+        val labels = flightChoices.map { getString(it.second) }.toTypedArray()
+        val current = flightChoices.indexOfFirst { it.first == FlightMemory.mode(this) }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.on_flights)
+            .setSingleChoiceItems(labels, current) { dialog, chosen ->
+                FlightAssist.setMode(this, flightChoices[chosen].first)
+                dialog.dismiss()
+                showFlights()
+                showNotificationNotice()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun showNames() {
@@ -152,8 +181,7 @@ class SettingsActivity : Page() {
     /** Only a server can put two networks together, so without one there is nothing to choose. */
     private fun showMobileData() {
         val hasServer = CredentialStore(this).hasRelay()
-        findViewById<View>(R.id.mobile_title).show(hasServer)
-        findViewById<View>(R.id.mobile_card).show(hasServer)
+        findViewById<View>(R.id.mobile_row).show(hasServer)
         toggle(R.id.mobile_row, R.id.mobile_switch, mobileData.isOn) { on ->
             if (on) {
                 askForMobileData()
@@ -168,7 +196,7 @@ class SettingsActivity : Page() {
             else -> getString(R.string.mobile_used, size(mobileData.usedBytes), size(mobileData.limitBytes))
         }
         val limit = findViewById<RowView>(R.id.mobile_limit_row)
-        limit.show(mobileData.isOn)
+        limit.show(hasServer && mobileData.isOn)
         limit.summary = size(mobileData.limitBytes)
     }
 
@@ -213,4 +241,8 @@ class SettingsActivity : Page() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) =
         showNotificationNotice()
+
+    private companion object {
+        const val KEY_ADVANCED = "advanced"
+    }
 }

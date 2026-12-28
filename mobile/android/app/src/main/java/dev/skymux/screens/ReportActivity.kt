@@ -7,6 +7,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 import dev.skymux.R
+import dev.skymux.state.AppPrefs
 import dev.skymux.state.Background
 import dev.skymux.state.ProblemReport
 
@@ -19,6 +20,8 @@ class ReportActivity : Page() {
         if (savedInstanceState == null) ProblemReport.reset()
         onTap(R.id.send) { ProblemReport.send(this, note()) }
         onTap(R.id.share) { share() }
+        val prefs = AppPrefs(this)
+        toggle(R.id.shake_row, R.id.shake_switch, prefs.shakeToReport) { prefs.shakeToReport = it }
         onTap(R.id.preview_toggle) { showPreview(!previewShown) }
         showPreview(savedInstanceState?.getBoolean(KEY_PREVIEW) ?: false)
     }

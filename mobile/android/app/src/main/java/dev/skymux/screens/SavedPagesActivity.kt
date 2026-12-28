@@ -42,6 +42,7 @@ class SavedPagesActivity : Page() {
     private var link: String? = null
     private var shownPages: List<SavedPage>? = null
     private var showsPacked = false
+    private var showsPackChoices = false
     private var shownList: PackList? = null
 
     /** The page being saved, whose stories may be wanted once it is here. */
@@ -55,6 +56,11 @@ class SavedPagesActivity : Page() {
         onTap(R.id.packed_row) {
             showsPacked = !showsPacked
             render()
+        }
+        showsPackChoices = savedInstanceState?.getBoolean(KEY_PACK_CHOICES) ?: false
+        onTap(R.id.pack_toggle) {
+            showsPackChoices = !showsPackChoices
+            showPackChoices()
         }
         onTap(R.id.remove_packed) {
             confirm(R.string.remove_packed, R.string.remove_packed_text, R.string.remove) {
@@ -74,6 +80,7 @@ class SavedPagesActivity : Page() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(KEY_LINK, link)
+        outState.putBoolean(KEY_PACK_CHOICES, showsPackChoices)
     }
 
     override fun onStart() {
@@ -183,7 +190,7 @@ class SavedPagesActivity : Page() {
         toggle(R.id.links_row, R.id.links_switch, choices.links) { choose(choices.copy(links = it)) }
         toggle(R.id.sites_row, R.id.sites_switch, choices.sites) { choose(choices.copy(sites = it)) }
         toggle(R.id.mobile_row, R.id.mobile_switch, choices.mobileData) { choose(choices.copy(mobileData = it)) }
-        findViewById<View>(R.id.pack_choices).show(choices.isOn)
+        showPackChoices()
         findViewById<TextView>(R.id.pack_state).setTextOrHide(
             when {
                 !choices.isOn -> null
@@ -195,6 +202,15 @@ class SavedPagesActivity : Page() {
             },
         )
         showLater(list)
+    }
+
+    private fun showPackChoices() {
+        val isOn = shownList?.choices?.isOn == true
+        findViewById<Button>(R.id.pack_toggle).apply {
+            show(isOn)
+            setText(if (showsPackChoices) R.string.pack_hide else R.string.pack_show)
+        }
+        findViewById<View>(R.id.pack_choices).show(isOn && showsPackChoices)
     }
 
     private fun choose(choices: PackChoices) = SavedPages.choose(this, choices, ::arrangeJobs)
@@ -301,6 +317,7 @@ class SavedPagesActivity : Page() {
 
     private companion object {
         const val KEY_LINK = "link"
+        const val KEY_PACK_CHOICES = "pack_choices"
         const val REFRESH_MS = 1_000L
     }
 }

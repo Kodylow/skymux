@@ -178,36 +178,6 @@
             android:layout_marginTop="32dp">
 
             <dev.skymux.screens.RowView
-                android:id="@+id/next_row"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:title="@string/next_pages"
-                android:summary="@string/next_pages_summary"
-                app:info="@string/next_pages_text">
-
-                <Switch
-                    android:id="@+id/next_switch"
-                    style="@style/SwitchSmall"
-                    android:contentDescription="@string/next_pages"
-                    android:saveEnabled="false"
-                    android:textOff="@string/turn_off"
-                    android:textOn="@string/turn_on" />
-            </dev.skymux.screens.RowView>
-        </LinearLayout>
-
-        <TextView
-            android:id="@+id/pack_title"
-            style="@style/Text.Title"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="32dp"
-            android:layout_marginBottom="12dp"
-            android:accessibilityHeading="true"
-            android:text="@string/pack_title" />
-
-        <LinearLayout style="@style/Card">
-
-            <dev.skymux.screens.RowView
                 android:id="@+id/pack_row"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -223,6 +193,13 @@
                     android:textOff="@string/turn_off"
                     android:textOn="@string/turn_on" />
             </dev.skymux.screens.RowView>
+
+            <Button
+                android:id="@+id/pack_toggle"
+                style="@style/Button.Text"
+                android:layout_width="wrap_content"
+                android:layout_marginStart="-4dp"
+                android:visibility="gone" />
 
             <LinearLayout
                 android:id="@+id/pack_choices"
@@ -279,6 +256,23 @@
                         android:textOn="@string/turn_on" />
                 </dev.skymux.screens.RowView>
             </LinearLayout>
+
+            <dev.skymux.screens.RowView
+                android:id="@+id/next_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/next_pages"
+                android:summary="@string/next_pages_summary"
+                app:info="@string/next_pages_text">
+
+                <Switch
+                    android:id="@+id/next_switch"
+                    style="@style/SwitchSmall"
+                    android:contentDescription="@string/next_pages"
+                    android:saveEnabled="false"
+                    android:textOff="@string/turn_off"
+                    android:textOn="@string/turn_on" />
+            </dev.skymux.screens.RowView>
         </LinearLayout>
 
         <TextView

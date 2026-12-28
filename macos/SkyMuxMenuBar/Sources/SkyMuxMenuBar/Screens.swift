@@ -140,7 +140,6 @@ struct MainPage: View {
             if !offersBoost { boostRow }
             if model.offersExpress { expressRow }
             if model.offersSavedPages { savedPagesRow }
-            RowButton(icon: "list.bullet", title: "Details", action: { model.page = .details }) { Chevron() }
         }
         .padding(.horizontal, -8)
     }
@@ -329,7 +328,7 @@ struct DetailsPage: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        SubPage(title: "Details", back: { model.page = .main }) {
+        SubPage(title: "Details", back: { model.page = .settings }) {
             if let status = model.session.status, model.session.isActive {
                 VStack(spacing: 12) {
                     row("Connections", "\(status.liveConnections) of \(status.targetConnections)")
@@ -344,7 +343,6 @@ struct DetailsPage: View {
                 Text(error).font(.callout.monospaced()).textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Button("Report a problem") { Task { await model.saveReport() } }.buttonStyle(QuietButtonStyle())
         }
     }
 
@@ -368,6 +366,7 @@ struct SettingsPage: View {
 
     var body: some View {
         SubPage(title: "Settings", back: { model.page = .main }) {
+            if let server = model.boostServer { boost(server) }
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Open SkyMux when I log in", isOn: Binding(
                     get: { model.opensAtLogin }, set: model.setOpensAtLogin
@@ -388,7 +387,6 @@ struct SettingsPage: View {
             Button("Add SkyMux to Chrome or Edge", action: model.openExtensionPage)
                 .buttonStyle(TextButtonStyle())
                 .help("Shows how to install the extension, which shows pages sooner on slow \(wifi)")
-            if let server = model.boostServer { boost(server) }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {
                     if model.boostServer != nil {
@@ -417,6 +415,11 @@ struct SettingsPage: View {
                 .padding(.top, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            HStack(spacing: 16) {
+                Button("Details") { model.page = .details }
+                Button("Report a problem") { Task { await model.saveReport() } }
+            }
+            .buttonStyle(TextButtonStyle())
             Divider()
             HStack {
                 Button("Quit SkyMux") { NSApp.terminate(nil) }.buttonStyle(TextButtonStyle())
@@ -431,11 +434,8 @@ struct SettingsPage: View {
 
     @ViewBuilder private func boost(_ server: BoostServer) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Boost").font(.headline)
-            Text(server.kind == .pass
-                 ? "Pass · \(model.pass?.timeLeft(now: Date()) ?? "Active")"
-                 : "Your own server · \(server.host)")
-                .foregroundStyle(.secondary)
+            Text("Boost · \(server.kind == .pass ? model.pass?.timeLeft(now: Date()) ?? "Active" : server.host)")
+                .font(.headline)
             HStack(spacing: 16) {
                 if let code = model.passCode {
                     Button(didCopy ? "Copied" : "Copy pass code") {

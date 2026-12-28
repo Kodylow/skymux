@@ -340,8 +340,11 @@ def mobile_data_used():
 
 def leave_settings():
     # Opening the app again only shows the screen that was open last.
-    if title() is None:
+    for _ in range(4):
+        if title() is not None:
+            break
         shell("input keyevent BACK")
+        time.sleep(1)
     open_app()
 
 
@@ -421,6 +424,10 @@ def the_phone_test_passes(_):
         leave_settings()
         tap("settings")
         time.sleep(1)
+        scroll_to("details_row")
+        tap("details_row")
+        # Both screens have a title and a back button, so wait for something only Details has.
+        wait_for("Details", 20, lambda: find("record_row"))
         scroll_to("phone_test_row")
         tap("phone_test_row")
         tap("run")

@@ -31,7 +31,7 @@ main{padding-top:24px}.lead{font-size:1.25rem;margin:12px 0 32px}
 .plans{display:grid;grid-template-columns:1fr 1fr;gap:24px}.plan{background:var(--soft);border-radius:12px;padding:32px;display:flex;flex-direction:column;gap:12px}.plan .btn{margin-top:auto}.plan .btn:not(.main){background:var(--field)}
 .price b{margin-right:8px;font-size:min(3.5rem,20vw);line-height:1.2;font-weight:800;letter-spacing:-.04em}
 .msg{border-radius:10px;padding:12px 16px;margin-top:16px}.warn{background:var(--warn)}.bad{background:var(--bad)}
-#proof,#have{margin-top:48px}#proof p{margin-top:12px}.bar{display:flex;justify-content:space-between;margin-top:12px}.bar+i{display:block;height:12px;margin-top:4px;background:var(--edge)}.bar+.ours{width:73.5%;background:var(--ink)}label{font-weight:650}.line{display:flex;gap:8px;margin:8px 0}
+#proof{margin-top:48px}#have{padding-bottom:16px}#proof p{margin-top:12px}.bar{display:flex;justify-content:space-between;margin-top:12px}.bar+i{display:block;height:12px;margin-top:4px;background:var(--edge)}.bar+.ours{width:73.5%;background:var(--ink)}label{font-weight:650}.line{display:flex;gap:8px;margin:8px 0}
 input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--edge);border-radius:10px;background:var(--field);color:var(--ink);font:1rem ui-monospace,SFMono-Regular,Menlo,monospace}::placeholder{color:var(--muted);opacity:1}
 #codeSays{min-height:1.5rem}#cancel{margin-top:8px;color:var(--danger)}
 @media(max-width:767px){.plans{grid-template-columns:1fr;gap:16px}.plan{padding:24px}.qa{margin-top:40px}}
@@ -56,14 +56,15 @@ input{flex:1;min-width:0;min-height:52px;padding:0 14px;border:1px solid var(--e
 <div class="bar"><span>In Express</span><b>1.2 s</b></div><i class="ours" style="width:24%"></i>
 <p class="muted">Both passes include Express, a small copy of one page. Real sites, recorded plane Wi‑Fi. Flights vary. <a href="https://github.com/Kodylow/skymux/blob/main/docs/benchmarks.md">How we tested</a></p>
 </section>
+<section class="qa">
+<h2>Questions</h2>
+<details id="pass"><summary>Check a pass or cancel Monthly</summary>
 <form id="have"><label for="code">Pass code</label>
 <div class="line"><input id="code" placeholder="SKYMUX-…" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="codeSays"><button class="btn">Check pass</button></div>
 <p id="codeSays" role="status"></p>
 <button id="cancel" class="btn" type="button" hidden></button></form>
-<section class="qa">
-<h2>Questions</h2>
+</details>
 <details><summary>Will everything be faster?</summary><p>No. Large downloads take as long or longer. After 20 GB in 24 hours, Boost slows to 2 Mbps.</p></details>
-<details><summary>How do I cancel Monthly?</summary><p>Check your pass code above, then Cancel subscription.</p></details>
 <details><summary>What if I lose my pass code?</summary><p>The app shows it under Boost. We cannot recover it.</p></details>
 <details><summary>What do you store about me?</summary><p>A scrambled copy of your pass code, its type and dates, and the Stripe reference of your payment. We do not store your name, email or card. With Boost, the server also sees your internet address and the names of sites you connect to. It cannot read https pages.</p></details>
 <details><summary>Can I use my own server?</summary><p>Yes, and Boost is then free. <a href="https://github.com/Kodylow/skymux/blob/main/deploy/README.md">Setup guide</a></p></details>
@@ -141,6 +142,7 @@ for (const b of document.querySelectorAll('[data-tier]')) {
 async function show(c, asked) {
   const r = await check(c), says = $('codeSays'), link = r.active && openLink(c);
   if (!asked && !r.until) return;
+  $('pass').open = true;
   const over = r.monthly && load('canceled') === r.until;
   says.textContent = over ? canceled(r.until) : r.text;
   if (link) { const a = document.createElement('a'); a.href = link; a.textContent = 'Open SkyMux'; says.append(' ', a); }

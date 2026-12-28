@@ -23,20 +23,14 @@
             android:id="@+id/record_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:icon="@drawable/ic_record"
             android:title="@string/record_wifi"
             app:opensScreen="true" />
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/phone_test_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/phone_test"
+            app:opensScreen="true" />
     </LinearLayout>
-
-    <Button
-        android:id="@+id/report"
-        style="@style/Button.Quiet"
-        android:layout_marginTop="24dp"
-        android:text="@string/report_problem" />
-
-    <Button
-        android:id="@+id/privacy"
-        style="@style/Button.Text"
-        android:layout_marginTop="8dp"
-        android:text="@string/privacy_policy" />
 </merge>

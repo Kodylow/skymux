@@ -46,8 +46,9 @@ pub(super) fn pack_section(status: &PackStatus) -> String {
         row(
             "on",
             choices.is_on,
-            "Pack for me",
-            "The SkyMux server loads these pages, so it can read them.",
+            "Pack before a flight",
+            "On good Wi-Fi, SkyMux keeps your saved pages current and adds what you allow below. \
+             The SkyMux server loads them, so it can read them.",
         ),
         row(
             "links",
@@ -71,10 +72,7 @@ pub(super) fn pack_section(status: &PackStatus) -> String {
     let hint = "The words of up to 12 stories from the page you are on, so a tap shows them at \
             once. The SkyMux server can read them, and they use more data.";
     let label = "Load the next pages while I read";
-    let next = format!(
-        "<h2>While you read</h2>{}",
-        row("next_pages", choices.next_pages, label, hint)
-    );
+    let next = row("next_pages", choices.next_pages, label, hint);
     let mut state = format!("Saved pages take {}.", megabytes(status.bytes));
     if status.choices.is_on {
         let packed = match (&status.problem, status.packed_at) {
@@ -94,10 +92,10 @@ pub(super) fn pack_section(status: &PackStatus) -> String {
         String::new()
     };
     format!(
-        "<form action=\"/pack\" method=\"post\">{next}<h2>Pack before a flight</h2>\
-         <p>On good Wi-Fi, SkyMux keeps your saved pages current and adds what you allow here.</p>\
-         {}<button class=\"second\">Save choices</button></form>\
-         <p>{state}</p>{remove}",
+        "<details><summary>Choose what loads ahead</summary>\
+         <form action=\"/pack\" method=\"post\">{}{next}\
+         <button class=\"second\">Save choices</button></form>{remove}</details>\
+         <p>{state}</p>",
         rows.concat()
     )
 }
