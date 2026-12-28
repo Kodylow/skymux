@@ -44,3 +44,4 @@ build = ["bash", "-lc", "source scripts/replit-env.sh && cargo build --release -
 
 [userenv.production]
 SKYMUX_VISITOR_PAGES_PER_DAY = "2000"
+SKYMUX_TRUSTED_PROXIES = "hops:3"
