@@ -28,6 +28,8 @@ class SkyMuxBridgeTest {
                 arrayOf<Class<*>>(Int::class.javaPrimitiveType!!, String::class.java),
                 Int::class.javaPrimitiveType
             ),
+            Triple("prepare", arrayOf<Class<*>>(String::class.java), Int::class.javaPrimitiveType),
+            Triple("stopPreparing", emptyArray<Class<*>>(), Void.TYPE),
             Triple("statusJson", emptyArray<Class<*>>(), String::class.java),
             Triple("diagnosticsJson", emptyArray<Class<*>>(), String::class.java),
             Triple("lastError", emptyArray<Class<*>>(), String::class.java),

@@ -24,6 +24,7 @@ import dev.skymux.background.Components
 import dev.skymux.background.FlightAlarm
 import dev.skymux.background.FlightAssist
 import dev.skymux.engine.EngineStatus
+import dev.skymux.engine.SkyMuxBridge
 import dev.skymux.engine.VpnState
 import dev.skymux.flight.FlightMemory
 import dev.skymux.state.AppLogBuffer
@@ -31,18 +32,22 @@ import dev.skymux.state.AppPrefs
 import dev.skymux.state.BoostSetup
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.CurrentFlight
+import dev.skymux.state.EarlyStart
 import dev.skymux.state.Engine
 import dev.skymux.state.Express
 import dev.skymux.state.HomeInputs
 import dev.skymux.state.HomeState
 import dev.skymux.state.HomeStateTracker
 import dev.skymux.state.Internet
+import dev.skymux.state.OwnTraffic
 import dev.skymux.state.PageCheck
 import dev.skymux.state.Pages
 import dev.skymux.state.SavedPages
 import dev.skymux.state.SetupLink
+import dev.skymux.state.SwitchPrototype
 import dev.skymux.state.isSkyMuxServer
 import dev.skymux.state.savedServerName
+import java.util.concurrent.TimeUnit
 
 /** One switch and one sentence. Everything else is a tap away. */
 class MainActivity : Page() {
@@ -61,16 +66,27 @@ class MainActivity : Page() {
     /** True while code, not a finger, is moving a switch. */
     private var rendering = false
 
+    private var prototype: SwitchPrototype? = null
+    private var preparedOn: Network? = null
+    private var tappedAt = NEVER
+
+    /** The consent screen or Android's own prompt is in front, and the answer is likely yes. */
+    private var isAsking = false
+
     private val internet = object : ConnectivityManager.NetworkCallback() {
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             main.post {
                 CurrentFlight.lookUp(network) { showPlace() }
                 refresh()
+                if (prototype == SwitchPrototype.READY) prepareOn(network)
             }
         }
 
         override fun onLost(network: Network) {
-            main.post { refresh() }
+            main.post {
+                refresh()
+                EarlyStart.networkChanged(SkyMuxBridge.NETWORK_LOST)
+            }
         }
     }
 
@@ -78,13 +94,15 @@ class MainActivity : Page() {
         super.onCreate(savedInstanceState)
         AppLogBuffer.installCrashHandler(this)
         AppLogBuffer.log("UI", "MainActivity.onCreate sdk=${Build.VERSION.SDK_INT} model=${Build.MODEL}")
+        if (BuildConfig.DEBUG) intent.getStringExtra(SwitchPrototype.KEY)?.let { SwitchPrototype.choose(this, it) }
+        prototype = SwitchPrototype.of(this)
         setContentView(R.layout.activity_main)
         fitSystemBars()
 
         shake = ShakeDetector(this) { open(ReportActivity::class.java) }
         switch = findViewById(R.id.main_switch)
         boostSwitch = findViewById(R.id.boost_switch)
-        switch.setOnCheckedChangeListener { _, on -> if (!rendering) if (on) turnOn() else turnOff() }
+        switch.setOnCheckedChangeListener { _, on -> if (!rendering && !isSecondTap(on)) if (on) turnOn() else turnOff() }
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
@@ -136,11 +154,16 @@ class MainActivity : Page() {
         // Someone who paid and then came straight here should not have to find the right screen.
         if (store.hasPendingAnonCode()) BoostSetup.checkPurchase(this, quiet = true)
         if (store.getMode() == CredentialStore.MODE_RELAY && prefs.passEndsAt == 0L) refreshPass()
+        if (prototype != null) pageCheck.onAnswer = ::refresh
+        pageCheck.compareAfterMs = if (prototype == SwitchPrototype.PAGES) COMPARE_AFTER_MS else null
+        preparedOn = null
         refresh()
     }
 
     override fun onStop() {
         visible = false
+        pageCheck.onAnswer = {}
+        if (!isAsking) EarlyStart.stop()
         main.removeCallbacks(poll)
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(internet)
         shake.stop()
@@ -151,8 +174,32 @@ class MainActivity : Page() {
 
     // --- Turning on and off ---
 
+    /** The network under the screen was found or has changed. */
+    private fun prepareOn(network: Network) {
+        when (preparedOn) {
+            network -> return
+            null -> if (!EarlyStart.prepare(this)) return
+            else -> EarlyStart.networkChanged(SkyMuxBridge.NETWORK_CHANGED)
+        }
+        preparedOn = network
+    }
+
+    /** A finger that bounces on the switch would undo its own tap. */
+    private fun isSecondTap(on: Boolean): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        if (prototype == null || now - tappedAt >= BOUNCE_MS) {
+            tappedAt = now
+            return false
+        }
+        rendering = true
+        switch.isChecked = !on
+        rendering = false
+        return true
+    }
+
     private fun turnOn() {
         if (ConsentActivity.isNeeded(this)) {
+            isAsking = true
             @Suppress("DEPRECATION") // The replacement needs AndroidX.
             startActivityForResult(Intent(this, ConsentActivity::class.java), REQUEST_CONSENT)
             return
@@ -160,6 +207,8 @@ class MainActivity : Page() {
         permissionRefused = false
         stoppingSince = NEVER
         tracker.restart()
+        traffic.restart()
+        turnedOnAt = SystemClock.elapsedRealtime()
         announceResult = true
         when (FlightAssist.start(this)) {
             FlightAssist.StartResult.STARTED, FlightAssist.StartResult.WAITING_FOR_SIGN_IN -> Unit
@@ -190,6 +239,7 @@ class MainActivity : Page() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != REQUEST_CONSENT) return
+        isAsking = false
         if (resultCode == RESULT_OK) {
             turnOn()
         } else {
@@ -206,7 +256,9 @@ class MainActivity : Page() {
             if (!visible) return@read
             render(engine)
             main.removeCallbacks(poll)
-            main.postDelayed(poll, REFRESH_MS)
+            // The answer the person waits for is worth looking for more often.
+            val isAwaited = prototype != null && lastState == HomeState.CONNECTING
+            main.postDelayed(poll, if (isAwaited) REFRESH_AWAITED_MS else REFRESH_MS)
         }
     }
 
@@ -215,6 +267,9 @@ class MainActivity : Page() {
         var service = VpnState.current
         if (SystemClock.elapsedRealtime() - stoppingSince < STOPPING_MS) {
             if (VpnState.isOn) service = VpnState.State.DISCONNECTED else stoppingSince = NEVER
+        }
+        if (prototype == SwitchPrototype.PAGES && engine != null) {
+            traffic.update(SystemClock.elapsedRealtime(), engine.receivedBytes, isOwn = !pageCheck.isChecking)
         }
         val state = tracker.next(
             SystemClock.elapsedRealtime(),
@@ -241,10 +296,10 @@ class MainActivity : Page() {
         rendering = true
         switch.isChecked = isOn
         rendering = false
-        setPulse(state.moving)
+        setPulse(state.moving && prototype != SwitchPrototype.QUIET)
 
         findViewById<TextView>(R.id.state_title).setTextOrHide(getString(state.title))
-        findViewById<TextView>(R.id.state_text).setTextOrHide(getString(state.text))
+        findViewById<TextView>(R.id.state_text).setTextOrHide(textFor(state))
         findViewById<ImageView>(R.id.state_icon).apply {
             show(state.icon != 0)
             if (state.icon != 0) setImageResource(state.icon)
@@ -252,6 +307,35 @@ class MainActivity : Page() {
         }
         showAction(R.id.state_action, state.action, state)
         showAction(R.id.state_second_action, state.secondAction, state)
+    }
+
+    private fun textFor(state: HomeState): String? {
+        val now = SystemClock.elapsedRealtime()
+        return when (prototype) {
+            SwitchPrototype.QUIET -> when (state) {
+                HomeState.OFF, HomeState.ON, HomeState.BOOST -> null
+                HomeState.CONNECTING ->
+                    if (now - turnedOnAt < NO_ANSWER_MS) null else getString(R.string.state_connecting_long)
+                else -> getString(state.text)
+            }
+            SwitchPrototype.PAGES -> when (state) {
+                HomeState.ON, HomeState.BOOST -> lastArrival(now)
+                HomeState.CONNECTING -> null
+                else -> getString(state.text)
+            }
+            else -> getString(state.text)
+        }
+    }
+
+    /** Nothing once it is long ago: a phone that lies still receives nothing, and that is no fault. */
+    private fun lastArrival(now: Long): String? {
+        val age = traffic.ageMs(now) ?: return null
+        val minutes = TimeUnit.MILLISECONDS.toMinutes(age).toInt()
+        return when {
+            minutes < 1 -> getString(R.string.arrived_now)
+            minutes < ARRIVAL_SHOWN_MINUTES -> resources.getQuantityString(R.plurals.arrived_minutes, minutes, minutes)
+            else -> null
+        }
     }
 
     private fun showAction(id: Int, label: Int, state: HomeState) {
@@ -298,7 +382,7 @@ class MainActivity : Page() {
     /** Reacts once to each change, and only to what the person is waiting for. */
     private fun onChange(state: HomeState) {
         if (state == lastState) return
-        if (lastState != null) fadeInState()
+        if (lastState != null && prototype != SwitchPrototype.QUIET) fadeInState()
         lastState = state
         if (state == HomeState.BOOST) Express.askServer(store.relayAddress()) { refresh() }
         val working = state in WORKING
@@ -350,6 +434,11 @@ class MainActivity : Page() {
         }
         // SkyMux's own traffic skips the VPN, so this changes when the Wi-Fi does.
         val network = getSystemService(ConnectivityManager::class.java).activeNetwork
+        if (prototype == SwitchPrototype.PAGES) {
+            if (network != trafficOn) traffic.forget()
+            trafficOn = network
+            if (traffic.isFresh(SystemClock.elapsedRealtime())) return Pages.LOADING
+        }
         return pageCheck.update(SystemClock.elapsedRealtime(), network)
     }
 
@@ -379,6 +468,11 @@ class MainActivity : Page() {
     companion object {
         private const val REQUEST_CONSENT = 1
         private const val REFRESH_MS = 1_000L
+        private const val REFRESH_AWAITED_MS = 100L
+        private const val BOUNCE_MS = 200L
+        private const val NO_ANSWER_MS = 5_000L
+        private const val COMPARE_AFTER_MS = 2_000L
+        private const val ARRIVAL_SHOWN_MINUTES = 10
         private const val STOPPING_MS = 3_000L
         private const val STATE_FADE_MS = 200L
         private const val PULSE_MS = 1_600L
@@ -398,6 +492,9 @@ class MainActivity : Page() {
         // Kept for the life of the process, so a rotation doesn't restart the timings.
         private val tracker = HomeStateTracker()
         internal var pageCheck = PageCheck.create()
+        private val traffic = OwnTraffic()
+        private var trafficOn: Network? = null
+        private var turnedOnAt = NEVER
         private var lastState: HomeState? = null
         private var permissionRefused = false
         private var announceResult = false

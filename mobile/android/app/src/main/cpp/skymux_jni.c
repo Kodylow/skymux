@@ -13,6 +13,23 @@ Java_dev_skymux_engine_SkyMuxBridge_start(JNIEnv *env, jobject thiz, jstring con
 }
 
 JNIEXPORT jint JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_prepare(JNIEnv *env, jobject thiz, jstring config_json) {
+    (void)thiz;
+    const char *cfg = (*env)->GetStringUTFChars(env, config_json, NULL);
+    if (!cfg) return -1;
+    int32_t rc = skymux_prepare(cfg);
+    (*env)->ReleaseStringUTFChars(env, config_json, cfg);
+    return (jint)rc;
+}
+
+JNIEXPORT void JNICALL
+Java_dev_skymux_engine_SkyMuxBridge_stopPreparing(JNIEnv *env, jobject thiz) {
+    (void)env;
+    (void)thiz;
+    skymux_prepare_stop();
+}
+
+JNIEXPORT jint JNICALL
 Java_dev_skymux_engine_SkyMuxBridge_attachTun(JNIEnv *env, jobject thiz, jint fd, jstring options_json) {
     (void)thiz;
     const char *options = (*env)->GetStringUTFChars(env, options_json, NULL);

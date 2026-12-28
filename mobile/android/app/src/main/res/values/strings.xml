@@ -45,6 +45,12 @@
     <string name="get_another">Get another pass</string>
     <string name="state_connecting">Connecting…</string>
     <string name="state_connecting_text">This can take a few seconds.</string>
+    <string name="state_connecting_long">No answer yet. SkyMux keeps trying, so you can leave this screen.</string>
+    <string name="arrived_now">Data arrived just now.</string>
+    <plurals name="arrived_minutes">
+        <item quantity="one">Data last arrived %d minute ago.</item>
+        <item quantity="other">Data last arrived %d minutes ago.</item>
+    </plurals>
     <string name="state_reconnecting">Reconnecting…</string>
     <string name="state_reconnecting_text">The connection dropped. No need to do anything.</string>
     <string name="state_slow">On, but Wi‑Fi is slow</string>

@@ -45,6 +45,41 @@ pub unsafe extern "C" fn skymux_start(config_json: *const c_char) -> i32 {
     })
 }
 
+/// Connect ahead of a likely `skymux_start` with the same config, which then has nothing to wait for.
+/// Does nothing while an engine runs. Returns 0 on success, non-zero on failure.
+///
+/// # Safety
+/// As for `skymux_start`.
+#[no_mangle]
+pub unsafe extern "C" fn skymux_prepare(config_json: *const c_char) -> i32 {
+    ffi_guard("skymux_prepare", -99, || {
+        if config_json.is_null() {
+            set_last_error("config_json pointer was NULL");
+            return -1;
+        }
+        let c_str = match c_str_to_str(config_json) {
+            Ok(s) => s,
+            Err(e) => {
+                set_last_error(format!("invalid UTF-8 config_json: {e}"));
+                return -2;
+            }
+        };
+        match runtime::prepare(c_str) {
+            Ok(()) => 0,
+            Err(e) => {
+                set_last_error(format!("{e:#}"));
+                -3
+            }
+        }
+    })
+}
+
+/// Stop what `skymux_prepare` started, unless `skymux_start` has taken it over.
+#[no_mangle]
+pub extern "C" fn skymux_prepare_stop() {
+    ffi_guard("skymux_prepare_stop", (), runtime::stop_prepared)
+}
+
 /// Carry the packets of a VPN interface through the running engine.
 /// Returns 0 on success, non-zero on failure (call `skymux_last_error` for details).
 ///
