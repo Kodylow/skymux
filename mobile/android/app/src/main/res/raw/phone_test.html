@@ -5,7 +5,9 @@
 <meta name="color-scheme" content="light dark">
 <title>SkyMux phone test</title>
 <style>
-  body { font: 1.25rem/1.4 system-ui, sans-serif; margin: 20vh auto 0; max-width: 24rem; padding: 0 1.5rem; }
+  :root { --bg: #faf6eb; --ink: #102742; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #102742; --ink: #faf6eb; } }
+  body { background: var(--bg); color: var(--ink); font: 1.25rem/1.5rem system-ui, sans-serif; margin: 0 auto; max-width: 34rem; padding: max(3rem, 14vh) 1.5rem 2rem; }
 </style>
 <p id="text" role="status">Checking your browser. This takes a few seconds.</p>
 <script>

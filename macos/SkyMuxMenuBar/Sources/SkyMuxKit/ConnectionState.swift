@@ -32,17 +32,15 @@ public enum ConnectionState: Equatable, Sendable {
         }
     }
 
-    public var sentence: String {
+    /// Nothing where the title says it all.
+    public var sentence: String? {
         switch self {
-        case .off: return "Turn on for steadier \(wifi)."
+        case .off, .connecting, .on, .boost: return nil
         case .signIn: return "Open the airline's page, then come back."
         case .noInternet: return "SkyMux will continue when \(wifi) is back."
         case .failed(let failure): return failure.sentence
-        case .connecting: return "This can take a few seconds."
         case .reconnecting: return "The connection dropped. No need to do anything."
         case .slow: return "Boost may help."
-        case .on: return "Working on this \(wifi)."
-        case .boost: return "Using several connections at once."
         case .boostAway: return "Boost can't be reached. It will come back by itself."
         }
     }
@@ -57,12 +55,19 @@ public enum ConnectionState: Equatable, Sendable {
 
     public var isWaiting: Bool { self == .connecting || self == .reconnecting }
 
+    /// SkyMux carries the Mac's traffic right now. The switch has its colour only then.
+    public var isLive: Bool {
+        switch self {
+        case .on, .boost, .slow, .boostAway: return true
+        case .off, .signIn, .noInternet, .failed, .connecting, .reconnecting: return false
+        }
+    }
+
     public var tone: Tone {
         switch self {
-        case .off: return .quiet
+        case .off, .connecting, .on, .boost: return .quiet
         case .signIn, .noInternet, .reconnecting, .slow, .boostAway: return .caution
         case .failed: return .danger
-        case .connecting, .on, .boost: return .accent
         }
     }
 
@@ -76,10 +81,10 @@ public enum ConnectionState: Equatable, Sendable {
     }
 
     /// Read by VoiceOver on the menu bar icon and announced when the state changes.
-    public var spoken: String { "SkyMux: \(title). \(sentence)" }
+    public var spoken: String { "SkyMux: " + [title, sentence].compactMap { $0 }.joined(separator: ". ") }
 }
 
-public enum Tone: Sendable { case quiet, accent, caution, danger }
+public enum Tone: Sendable { case quiet, caution, danger }
 
 /// The menu bar draws one mark in four shapes, because macOS removes its colour.
 public enum MenuBarMark: CaseIterable, Sendable { case outline, faded, filled, attention }

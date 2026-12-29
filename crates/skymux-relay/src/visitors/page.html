@@ -4,19 +4,19 @@
 <meta name="viewport" content="width=device-width">
 <title>{title}</title>
 <style>
-:root{color-scheme:light dark;--bg:#faf6eb;--field:#fffdf7;--ink:#102742;--muted:#3d4e66;--edge:#647187;--main:#ef5429}
-@media(prefers-color-scheme:dark){:root{--bg:#102742;--field:#102742;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8499b3}}
+:root{color-scheme:light dark;--bg:#faf6eb;--field:#fffdf7;--soft:#f0e8d6;--ink:#102742;--muted:#3d4e66;--edge:#647187;--main:#ef5429;--on-main:#08192c}
+@media(prefers-color-scheme:dark){:root{--bg:#102742;--field:#183655;--soft:#24496f;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8fa4be}}
 *{box-sizing:border-box}
-body{margin:0 auto;max-width:34rem;padding:max(2rem,10vh) 1.25rem 2rem;font:1.0625rem/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
-h1{margin:0 0 .5rem;font-size:1.75rem;line-height:1.2;overflow-wrap:anywhere}
+body{margin:0 auto;max-width:34rem;padding:max(3rem,14vh) 1.5rem 2rem;font:1rem/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+h1{margin:0 0 .5rem;font-size:1.75rem;line-height:2rem;overflow-wrap:anywhere}
 p{margin:0 0 1.5rem;color:var(--muted)}
 a{color:inherit}
 label{display:block;margin-bottom:.5rem;font-weight:600}
-input,button,.button{display:block;width:100%;min-height:3rem;padding:.7rem 1rem;border-radius:.75rem;font:inherit}
+input,button,.button{display:block;width:100%;min-height:3.5rem;padding:1rem;border-radius:.75rem;font:inherit}
 input{border:1px solid var(--edge);background:var(--field);color:var(--ink)}
-button,.button{margin:.75rem 0 1.5rem;border:0;background:var(--main);color:#08192c;font-weight:600;text-align:center;text-decoration:none}
-.button{background:none;border:1px solid var(--edge);color:var(--ink)}
-:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+button,.button{margin:.75rem 0 1.5rem;border:0;background:var(--main);color:var(--on-main);font-weight:600;text-align:center;text-decoration:none}
+.button{background:var(--soft);color:var(--ink)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
 a:active{opacity:.6}
 button,.button{transition:transform .16s cubic-bezier(.23,1,.32,1)}
 :is(button,.button):active{opacity:1;transform:scale(.97)}

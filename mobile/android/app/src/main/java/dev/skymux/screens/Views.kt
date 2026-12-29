@@ -3,10 +3,12 @@ package dev.skymux.screens
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.util.AttributeSet
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -48,6 +50,19 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
         get() = arrow.visibility == View.VISIBLE
         set(value) = arrow.show(value)
 
+    /** Whether the arrow says that more is open below, or null for a row that doesn't fold. */
+    var isUnfolded: Boolean? = null
+        set(value) {
+            field = value
+            if (value == null) return
+            arrow.setImageResource(R.drawable.ic_expand)
+            arrow.rotation = if (value) 180f else 0f
+            arrow.show(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                stateDescription = context.getString(if (value) R.string.unfolded else R.string.folded)
+            }
+        }
+
     /** The full explanation, for the few who want it. The row itself says what people decide on. */
     var info: CharSequence? = null
         set(value) {
@@ -76,14 +91,14 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
             }
             texts.addView(titleView)
             texts.addView(summaryView)
-            addView(texts, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(12) })
+            addView(texts, LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = context.dp(8) })
             infoButton = ImageButton(context).apply {
                 setImageResource(R.drawable.ic_info)
                 setColorFilter(context.getColor(R.color.sky_ink_muted))
                 setBackgroundResource(context.themeResource(android.R.attr.selectableItemBackgroundBorderless))
                 setOnClickListener { showInfo() }
             }
-            addView(infoButton, LayoutParams(context.dp(48), context.dp(48)).apply { marginEnd = context.dp(8) })
+            addView(infoButton, LayoutParams(context.dp(48), context.dp(48)))
             arrow = ImageView(context).apply {
                 setImageResource(R.drawable.ic_chevron)
                 setColorFilter(context.getColor(R.color.sky_ink_muted))
@@ -92,6 +107,7 @@ class RowView @JvmOverloads constructor(context: Context, attrs: AttributeSet? =
             addView(arrow)
             summary = a.getText(R.styleable.RowView_android_summary)
             opensScreen = a.getBoolean(R.styleable.RowView_opensScreen, false)
+            if (a.getBoolean(R.styleable.RowView_expands, false)) isUnfolded = false
             info = a.getText(R.styleable.RowView_info)
             infoButton.contentDescription = context.getString(R.string.about_row, titleView.text)
         } finally {
@@ -167,6 +183,12 @@ class ValueView @JvmOverloads constructor(context: Context, attrs: AttributeSet?
 }
 
 internal fun Context.dp(value: Int): Int = (value * resources.displayMetrics.density + 0.5f).toInt()
+
+/** The one filled button of a screen, or a quiet one beside it. */
+internal fun Button.setMain(isMain: Boolean) {
+    setBackgroundResource(if (isMain) R.drawable.button_main else R.drawable.button_quiet)
+    setTextColor(context.getColor(if (isMain) R.color.sky_on_action else R.color.sky_ink))
+}
 
 internal fun Context.themeResource(attr: Int): Int =
     android.util.TypedValue().also { theme.resolveAttribute(attr, it, true) }.resourceId

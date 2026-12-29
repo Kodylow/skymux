@@ -63,7 +63,7 @@ class ReportActivity : Page() {
 
     private fun showPreview(shown: Boolean) {
         previewShown = shown
-        findViewById<Button>(R.id.preview_toggle).setText(if (shown) R.string.report_hide else R.string.report_show)
+        findViewById<RowView>(R.id.preview_toggle).isUnfolded = shown
         val preview = findViewById<TextView>(R.id.preview)
         preview.show(shown)
         if (shown) withReport { preview.text = it }

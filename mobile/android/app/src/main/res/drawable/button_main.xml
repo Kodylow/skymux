@@ -3,7 +3,7 @@
     android:color="?android:attr/colorControlHighlight">
     <item>
         <shape>
-            <solid android:color="@color/sky_accent" />
+            <solid android:color="@color/sky_action" />
             <corners android:radius="12dp" />
         </shape>
     </item>

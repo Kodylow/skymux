@@ -175,6 +175,7 @@ class SavedPagesActivity : Page() {
         findViewById<RowView>(R.id.packed_row).summary = resources.getQuantityString(
             R.plurals.packed_summary, packed.size, packed.size, size(packed.sumOf { it.bytes }),
         )
+        findViewById<RowView>(R.id.packed_row).isUnfolded = showsPacked
         findViewById<View>(R.id.packed_pages).show(showsPacked)
         findViewById<View>(R.id.remove_packed).show(showsPacked)
         if (list == null || list == shownList) return
@@ -206,9 +207,9 @@ class SavedPagesActivity : Page() {
 
     private fun showPackChoices() {
         val isOn = shownList?.choices?.isOn == true
-        findViewById<Button>(R.id.pack_toggle).apply {
+        findViewById<RowView>(R.id.pack_toggle).apply {
             show(isOn)
-            setText(if (showsPackChoices) R.string.pack_hide else R.string.pack_show)
+            isUnfolded = showsPackChoices
         }
         findViewById<View>(R.id.pack_choices).show(isOn && showsPackChoices)
     }

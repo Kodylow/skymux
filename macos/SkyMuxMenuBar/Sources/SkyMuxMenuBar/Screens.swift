@@ -20,8 +20,10 @@ struct RootView: View {
         .padding(16)
         .frame(width: 320)
         .fixedSize(horizontal: false, vertical: true)
-        .tint(SkyColor.accent)
+        .foregroundStyle(SkyColor.ink)
+        .tint(SkyColor.live)
         .background { shortcuts }
+        .background(SkyColor.bg.ignoresSafeArea())
     }
 
     /// Shortcuts that work on every page.
@@ -43,10 +45,10 @@ struct WelcomePage: View {
     var body: some View {
         VStack(spacing: 24) {
             VStack(spacing: 12) {
-                WingShape().fill(SkyColor.accent).frame(width: 56, height: 56).accessibilityHidden(true)
-                Text("Steadier \(wifi) on the plane").font(.title2.bold())
+                WingShape().fill(SkyColor.action).frame(width: 48, height: 48).accessibilityHidden(true)
+                Text("Steadier \(wifi) on the plane").font(.title.bold())
                 Text("Join the cabin \(wifi), then turn SkyMux on. It's free, with no account.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SkyColor.inkMuted)
             }
             HStack(spacing: 8) {
                 Image(nsImage: WingMark.menuBarImage(.outline)).accessibilityHidden(true)
@@ -80,14 +82,16 @@ struct MainPage: View {
     var body: some View {
         VStack(spacing: 24) {
             header
-            VStack(spacing: 16) {
-                MainSwitch(isOn: model.state.isSwitchOn, isWaiting: model.state.isWaiting, action: model.toggle)
+            VStack(spacing: 24) {
+                MainSwitch(state: model.state, action: model.toggle)
                     .keyboardShortcut(.defaultAction)
                 VStack(spacing: 4) {
-                    Text(model.state.title).font(.title2.bold())
-                    Text(model.state.sentence)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(model.state.title).font(.title.bold())
+                    if let sentence = model.state.sentence {
+                        Text(sentence)
+                            .foregroundStyle(SkyColor.inkMuted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .multilineTextAlignment(.center)
                 .accessibilityElement(children: .combine)
@@ -110,7 +114,7 @@ struct MainPage: View {
     private var offersBoost: Bool { model.state == .slow }
 
     private var shareQuestion: some View {
-        MessageView(text: "Help make SkyMux faster for everyone? \(sharingSummary)", tone: .accent) {
+        MessageView(text: "Help make SkyMux faster for everyone? \(sharingSummary)", tone: .quiet) {
             Button("Help") { model.chooseSharing(true) }
             Button("No thanks") { model.chooseSharing(false) }
             Button("More") { model.page = .settings }.help(sharingText)
@@ -120,12 +124,12 @@ struct MainPage: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            WingShape().fill(.primary).frame(width: 18, height: 18).accessibilityHidden(true)
-            Text("SkyMux").font(.headline)
+            WingShape().fill(SkyColor.ink).frame(width: 16, height: 16).accessibilityHidden(true)
+            Text("SkyMux").font(.title3.weight(.semibold))
             Spacer()
             Button { model.page = .settings } label: {
                 Image(systemName: "slider.horizontal.3")
-                    .frame(width: 28, height: 28)
+                    .frame(width: 32, height: 32)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -135,19 +139,18 @@ struct MainPage: View {
     }
 
     private var rows: some View {
-        VStack(spacing: 0) {
+        Rows {
             fixRow
             if !offersBoost { boostRow }
             if model.offersExpress { expressRow }
             if model.offersSavedPages { savedPagesRow }
         }
-        .padding(.horizontal, -8)
     }
 
     private var fixRow: some View {
-        RowButton(icon: "stethoscope", title: "Fix slow internet", detail: fixDetail) {
+        RowButton(icon: "wifi.exclamationmark", title: "Fix slow internet", detail: fixDetail) {
             model.page = .fix
-        } trailing: { Chevron() }
+        } trailing: { Arrow() }
     }
 
     /// Only while there is news, because the page has to fit a small laptop screen.
@@ -160,7 +163,7 @@ struct MainPage: View {
         if let server = model.boostServer {
             HStack {
                 RowLabel(
-                    icon: "bolt.fill", title: "Boost",
+                    icon: "bolt", title: "Boost",
                     detail: model.pass?.timeLeft(now: Date()) ?? server.host
                 )
                 .accessibilityHidden(true)
@@ -171,26 +174,28 @@ struct MainPage: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+            .frame(minHeight: 40)
+            .background(SkyColor.surface)
         } else {
             RowButton(
-                icon: "bolt.fill", title: "Get Boost", detail: "Optional, for slow \(wifi)",
+                icon: "bolt", title: "Get Boost", detail: "Optional, for slow \(wifi)",
                 action: { model.page = .getBoost }
-            ) { Chevron() }
+            ) { Arrow() }
         }
     }
 
     private var expressRow: some View {
         RowButton(
-            icon: "hare", title: "Open a page in Express",
+            icon: "doc.plaintext", title: "Open a page in Express",
             detail: "Your Boost server can read it.",
             action: model.openExpress
-        ) { Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true) }
+        ) { Arrow(leavesApp: true) }
         .accessibilityHint("Opens in your browser")
     }
 
     private var savedPagesRow: some View {
         RowButton(icon: "bookmark", title: "Saved pages", action: model.openExpress) {
-            Image(systemName: "arrow.up.right").foregroundStyle(.secondary).accessibilityHidden(true)
+            Arrow(leavesApp: true)
         }
         .accessibilityHint("Opens in your browser")
     }
@@ -224,26 +229,24 @@ struct GetBoostPage: View {
 
     var body: some View {
         SubPage(title: "Get Boost", back: { model.page = .main }) {
-            Text("Several connections at once, for slow satellite \(wifi).")
+            Text("Several connections at once, for slow, crowded \(wifi). No account needed.")
+                .foregroundStyle(SkyColor.inkMuted)
                 .fixedSize(horizontal: false, vertical: true)
-            VStack(spacing: 8) {
+            VStack(spacing: 12) {
                 Button("Flight Pass · 24 hours · $4.99", action: model.buyPass)
                     .buttonStyle(MainButtonStyle())
                     .keyboardShortcut(.defaultAction)
                 Button("Monthly · $14.99 a month", action: model.buyPass)
                     .buttonStyle(QuietButtonStyle())
-                Button("Use your own server, free") { model.page = .ownServer }
-                    .buttonStyle(QuietButtonStyle())
-                if let previous = model.previousServer {
-                    Button("Switch back to \(previous.name)", action: model.usePreviousServer)
-                        .buttonStyle(QuietButtonStyle())
-                }
             }
             SetupProblem(model: model)
-            Text("No account needed.")
-                .font(.callout).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("I have a pass code") { model.page = .passCode }.buttonStyle(TextButtonStyle())
+            Rows {
+                RowButton(title: "Use a pass code", action: { model.page = .passCode }) { Arrow() }
+                RowButton(title: "Use your own server for free", action: { model.page = .ownServer }) { Arrow() }
+                if let previous = model.previousServer {
+                    RowButton(title: "Switch back to \(previous.name)", action: model.usePreviousServer) {}
+                }
+            }
         }
     }
 }
@@ -308,7 +311,6 @@ private struct PasteButton: View {
     var body: some View {
         Button("Paste", action: model.pasteSetup)
             .buttonStyle(TextButtonStyle())
-            .padding(.bottom, 2)
     }
 }
 
@@ -337,7 +339,7 @@ struct DetailsPage: View {
                     row("Stuck connections replaced", "\(status.replaced)")
                 }
             } else {
-                Text("Turn SkyMux on to see how the connection is doing.").foregroundStyle(.secondary)
+                Text("Turn SkyMux on to see how the connection is doing.").foregroundStyle(SkyColor.inkMuted)
             }
             if case .failed = model.state, let error = model.helper.lastError {
                 Text(error).font(.callout.monospaced()).textSelection(.enabled)
@@ -350,7 +352,7 @@ struct DetailsPage: View {
         HStack {
             Text(name)
             Spacer()
-            Text(value).monospacedDigit().foregroundStyle(.secondary)
+            Text(value).monospacedDigit().foregroundStyle(SkyColor.inkMuted)
         }
         .accessibilityElement(children: .combine)
     }
@@ -384,9 +386,14 @@ struct SettingsPage: View {
                 ))
                 Note(text: sharingSummary, about: "Help make SkyMux faster", more: sharingText)
             }
-            Button("Add SkyMux to Chrome or Edge", action: model.openExtensionPage)
-                .buttonStyle(TextButtonStyle())
+            Rows {
+                RowButton(title: "Report a problem", action: { Task { await model.saveReport() } }) { Arrow() }
+                RowButton(title: "Details", action: { model.page = .details }) { Arrow() }
+                RowButton(title: "Add SkyMux to Chrome or Edge", action: model.openExtensionPage) {
+                    Arrow(leavesApp: true)
+                }
                 .help("Shows how to install the extension, which shows pages sooner on slow \(wifi)")
+            }
             DisclosureGroup("Advanced") {
                 VStack(alignment: .leading, spacing: 8) {
                     if model.boostServer != nil {
@@ -405,26 +412,20 @@ struct SettingsPage: View {
                     Toggle("Use SkyMux for this Mac's traffic", isOn: $model.managesNetworkSettings)
                     if !model.managesNetworkSettings {
                         Text("Set each app's proxy yourself. SOCKS5 127.0.0.1:\(port(model.helper.ports.socks)), HTTP 127.0.0.1:\(port(model.helper.ports.http)). Applies the next time you turn SkyMux on.")
-                            .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                            .font(.callout).foregroundStyle(SkyColor.inkMuted).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     Button("Restore my network settings", action: model.restoreNetworkSettings)
                         .buttonStyle(TextButtonStyle())
                         .help("Turns SkyMux off and puts your own proxy settings back")
                 }
-                .padding(.top, 8)
+                .padding(.top, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            HStack(spacing: 16) {
-                Button("Details") { model.page = .details }
-                Button("Report a problem") { Task { await model.saveReport() } }
-            }
-            .buttonStyle(TextButtonStyle())
-            Divider()
             HStack {
                 Button("Quit SkyMux") { NSApp.terminate(nil) }.buttonStyle(TextButtonStyle())
                 Spacer()
-                Text("Version \(AppModel.version)").font(.callout).foregroundStyle(.secondary)
+                Text("Version \(AppModel.version)").font(.callout).foregroundStyle(SkyColor.inkMuted)
             }
         }
     }
@@ -435,7 +436,7 @@ struct SettingsPage: View {
     @ViewBuilder private func boost(_ server: BoostServer) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Boost · \(server.kind == .pass ? model.pass?.timeLeft(now: Date()) ?? "Active" : server.host)")
-                .font(.headline)
+                .font(.title3.weight(.semibold))
             HStack(spacing: 16) {
                 if let code = model.passCode {
                     Button(didCopy ? "Copied" : "Copy pass code") {
@@ -449,7 +450,7 @@ struct SettingsPage: View {
                 Button(server.kind == .pass ? "Use another server" : "Remove") {
                     if server.kind == .pass { model.page = .getBoost } else { model.forgetBoost() }
                 }
-                .buttonStyle(TextButtonStyle(color: server.kind == .pass ? SkyColor.accent : SkyColor.danger))
+                .buttonStyle(TextButtonStyle(color: server.kind == .pass ? SkyColor.ink : SkyColor.danger))
             }
             if let previous = model.previousServer {
                 Button("Switch back to \(previous.name)", action: model.usePreviousServer)

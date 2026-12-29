@@ -34,8 +34,8 @@ struct FixPage: View {
         if let summary = found.summary { sentence(summary) }
         ForEach(Array(found.findings.enumerated()), id: \.offset) { _, part in
             VStack(alignment: .leading, spacing: 4) {
-                Text(part.title).font(.headline).accessibilityAddTraits(.isHeader)
-                sentence(part.explanation).foregroundStyle(.secondary)
+                Text(part.title).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                sentence(part.explanation).foregroundStyle(SkyColor.inkMuted)
                 sentence(part.you)
             }
         }
@@ -48,18 +48,18 @@ struct FixPage: View {
                 number("Download", found.downloadMbps, "%.1f Mbps")
                 number("Upload", found.uploadMbps, "%.1f Mbps")
             }
-            .padding(.top, 8)
+            .padding(.top, 12)
         }
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             if let fix = model.offeredFix {
-                if fix == .fastNames { sentence(fastNamesSummary).font(.callout).foregroundStyle(.secondary) }
+                if fix == .fastNames { sentence(fastNamesSummary).font(.callout).foregroundStyle(SkyColor.inkMuted) }
                 Button(Self.label(fix)) { model.keep(fix) }
                     .buttonStyle(MainButtonStyle())
                     .keyboardShortcut(.defaultAction)
                 again.buttonStyle(QuietButtonStyle())
             } else if found.boostMayHelp, model.boostServer == nil {
                 sentence("Boost may help with this. SkyMux couldn't try it here.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(SkyColor.inkMuted)
                 Button("Get Boost") { model.page = .getBoost }.buttonStyle(MainButtonStyle())
                 again.buttonStyle(QuietButtonStyle())
             } else {
@@ -70,14 +70,14 @@ struct FixPage: View {
 
     private func pages(_ found: Checkup, _ verdict: String, before: Double?) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(verdict).font(.headline).fixedSize(horizontal: false, vertical: true)
+            Text(verdict).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
             if let without = found.pageWithout, let with = found.pageWith {
                 sentence("Without: \(Checkup.seconds(without)). With: \(Checkup.seconds(with)).")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(SkyColor.inkMuted)
             }
             if let before, let now = found.pageWithout {
                 sentence("Last check: \(Checkup.seconds(before)) without SkyMux. Now: \(Checkup.seconds(now)).")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .font(.callout).foregroundStyle(SkyColor.inkMuted)
             }
         }
     }
@@ -108,7 +108,7 @@ struct FixPage: View {
             Text(name)
             Spacer()
             Text(value.map { String(format: format, $0) } ?? "Not measured")
-                .monospacedDigit().foregroundStyle(.secondary)
+                .monospacedDigit().foregroundStyle(SkyColor.inkMuted)
         }
         .accessibilityElement(children: .combine)
     }

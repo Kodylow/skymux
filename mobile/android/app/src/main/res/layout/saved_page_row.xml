@@ -8,6 +8,6 @@
         android:layout_width="48dp"
         android:layout_height="48dp"
         android:background="?android:attr/selectableItemBackgroundBorderless"
-        android:src="@drawable/ic_close"
+        android:src="@drawable/ic_trash"
         android:tint="@color/sky_ink_muted" />
 </dev.skymux.screens.RowView>

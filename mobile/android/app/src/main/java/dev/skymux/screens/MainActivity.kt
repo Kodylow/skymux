@@ -2,6 +2,8 @@ package dev.skymux.screens
 
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.LayerDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -10,10 +12,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.Button
-import android.widget.ImageView
 import android.widget.Switch
 import android.widget.TextView
 import dev.skymux.BuildConfig
@@ -57,6 +59,7 @@ class MainActivity : Page() {
     private lateinit var shake: ShakeDetector
     private var visible = false
     private var hasSavedPages = false
+    private var shownState: HomeState? = null
 
     /** True while code, not a finger, is moving a switch. */
     private var rendering = false
@@ -275,13 +278,27 @@ class MainActivity : Page() {
 
         findViewById<TextView>(R.id.state_title).setTextOrHide(getString(state.title))
         findViewById<TextView>(R.id.state_text).setTextOrHide(textFor(state))
-        findViewById<ImageView>(R.id.state_icon).apply {
-            show(state.icon != 0)
-            if (state.icon != 0) setImageResource(state.icon)
-            setColorFilter(getColor(if (state.failed) R.color.sky_danger else R.color.sky_caution))
+        if (state != shownState) {
+            shownState = state
+            // The thumb is where the person put it. The color comes only once SkyMux works.
+            switch.trackTintList = getColorStateList(if (state.isLive) R.color.sky_live else R.color.sky_control_line)
+            switch.thumbDrawable = thumb(state)
         }
         showAction(R.id.state_action, state.action, state)
         showAction(R.id.state_second_action, state.secondAction, state)
+    }
+
+    /** The switch's thumb, with the state's icon on it, so that nothing below moves when one appears. */
+    private fun thumb(state: HomeState): Drawable {
+        val thumb = getDrawable(R.drawable.switch_main_thumb)!!.mutate() as LayerDrawable
+        if (state.icon == 0) return thumb
+        val icon = getDrawable(state.icon)!!.mutate()
+        icon.setTint(getColor(state.iconColor))
+        thumb.addLayer(icon).let {
+            thumb.setLayerGravity(it, Gravity.CENTER)
+            thumb.setLayerSize(it, dp(ICON_DP), dp(ICON_DP))
+        }
+        return thumb
     }
 
     /** Nothing where the title says it all. */
@@ -295,7 +312,7 @@ class MainActivity : Page() {
     private fun showAction(id: Int, label: Int, state: HomeState) {
         // Google Play builds can't lead to a purchase, so "Get another" opens the pass code form.
         val button = findViewById<Button>(id)
-        val text = if (label == R.string.get_another && BuildConfig.PLAY_STORE) R.string.use_pass_code else label
+        val text = if (label == R.string.get_another && BuildConfig.PLAY_STORE) R.string.have_pass_code else label
         button.setTextOrHide(if (text == 0) null else getString(text))
         button.setOnClickListener { act(state, label) }
     }
@@ -338,7 +355,7 @@ class MainActivity : Page() {
         if (state == lastState) return
         lastState = state
         if (state == HomeState.BOOST) Express.askServer(store.relayAddress()) { refresh() }
-        val working = state in WORKING
+        val working = state.isLive
         if (state in BOOST_IS_AWAY) refreshPass()
         if (!announceResult || !(working || state.failed)) return
         announceResult = false
@@ -389,6 +406,7 @@ class MainActivity : Page() {
 
     companion object {
         private const val REQUEST_CONSENT = 1
+        private const val ICON_DP = 24
         private const val REFRESH_MS = 1_000L
         private const val REFRESH_AWAITED_MS = 100L
         private const val NO_ANSWER_MS = 5_000L
@@ -398,8 +416,6 @@ class MainActivity : Page() {
         // Plain HTTP on purpose: a sign-in page can only take over an unencrypted request.
         private const val SIGN_IN_URL = "http://connectivitycheck.gstatic.com/generate_204"
 
-        private val WORKING =
-            setOf(HomeState.ON, HomeState.BOOST, HomeState.WITHOUT_BOOST, HomeState.SLOW)
         private val BOOST_IS_AWAY =
             setOf(HomeState.REFUSED, HomeState.WITHOUT_BOOST, HomeState.RECONNECTING)
 

@@ -78,9 +78,7 @@ class FixActivity : Page() {
                     else -> R.string.fix_again
                 },
             )
-            val quiet = checking || hasAction
-            setBackgroundResource(if (quiet) R.drawable.button_quiet else R.drawable.button_main)
-            setTextColor(getColor(if (quiet) R.color.sky_ink else R.color.sky_on_accent))
+            setMain(!checking && !hasAction)
             setOnClickListener { if (checking) WifiFix.stop() else WifiFix.start(this@FixActivity) }
         }
         main.removeCallbacks(poll)
@@ -128,8 +126,7 @@ class FixActivity : Page() {
 
     private fun showNumbers(show: Boolean) {
         showsNumbers = show
-        findViewById<Button>(R.id.numbers_toggle)
-            .setText(if (show) R.string.fix_hide_numbers else R.string.fix_show_numbers)
+        findViewById<RowView>(R.id.numbers_toggle).isUnfolded = show
         findViewById<View>(R.id.numbers).show(show)
     }
 

@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
-import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
@@ -128,27 +127,15 @@ class BoostActivity : Page() {
         onTap(R.id.copy_pending) { copy(findViewById<TextView>(R.id.pending_code).text) }
         onTap(R.id.forget_purchase) { confirmForget() }
 
-        PREVIOUS_BUTTONS.forEach { onTap(it) { BoostSetup.usePrevious(this) } }
+        PREVIOUS_ROWS.forEach { onTap(it) { BoostSetup.usePrevious(this) } }
         onTap(R.id.copy_ready) { copy(findViewById<TextView>(R.id.ready_code).text) }
         onTap(R.id.use_different) { show(Section.CHOOSE) }
         onTap(R.id.remove_boost) { confirmRemove() }
     }
 
     /** Google Play doesn't allow its apps to sell through, or point to, another checkout. */
-    private fun hideBuying() {
-        listOf(R.id.buy, R.id.buy_monthly, R.id.pass_terms, R.id.open_payment).forEach { findViewById<View>(it).show(false) }
-        findViewById<Button>(R.id.have_code).apply {
-            setText(R.string.use_pass_code)
-            setBackgroundResource(R.drawable.button_main)
-            setTextColor(getColor(R.color.sky_on_accent))
-            (layoutParams as ViewGroup.MarginLayoutParams).topMargin = dp(24)
-        }
-        // The main button goes first.
-        val choices = findViewById<ViewGroup>(R.id.section_choose)
-        val haveCode = findViewById<View>(R.id.have_code)
-        choices.removeView(haveCode)
-        choices.addView(haveCode, choices.indexOfChild(findViewById(R.id.own_server)))
-    }
+    private fun hideBuying() =
+        listOf(R.id.buy, R.id.buy_monthly, R.id.open_payment).forEach { findViewById<View>(it).show(false) }
 
     private fun show(next: Section) {
         if (this::section.isInitialized && next != section) BoostSetup.reset()
@@ -166,7 +153,12 @@ class BoostActivity : Page() {
             Section.CHOOSE, Section.PASS -> Unit
         }
         val switchBack = previousServerName(this)?.let { getString(R.string.use_previous, it) }
-        PREVIOUS_BUTTONS.forEach { findViewById<Button>(it).setTextOrHide(switchBack) }
+        PREVIOUS_ROWS.forEach {
+            findViewById<RowView>(it).apply {
+                show(switchBack != null)
+                setTitle(switchBack.orEmpty())
+            }
+        }
         render(BoostSetup.state)
     }
 
@@ -293,8 +285,8 @@ class BoostActivity : Page() {
     }
 
     companion object {
-        /** The same button, in the two sections where someone picks a server. */
-        private val PREVIOUS_BUTTONS = listOf(R.id.choose_previous, R.id.ready_previous)
+        /** The same row, in the two sections where someone picks a server. */
+        private val PREVIOUS_ROWS = listOf(R.id.choose_previous, R.id.ready_previous)
         private const val KEY_SECTION = "section"
         private const val KEY_FROM_LINK = "from_link"
         private const val EXTRA_PASS = "pass"

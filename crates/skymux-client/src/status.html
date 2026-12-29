@@ -4,11 +4,13 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SkyMux</title>
 <style>
-:root { color-scheme: light dark; --bg: #FAF6EB; --ink: #102742; --muted: #3D4E66; }
-@media (prefers-color-scheme: dark) { :root { --bg: #102742; --ink: #FAF6EB; --muted: #C9D8E6; } }
-body { max-width: 34rem; margin: 15vh auto; padding: 0 24px; background: var(--bg); color: var(--ink); font: 1.1rem/1.5 system-ui, sans-serif; }
-p { color: var(--muted); }
-a { color: inherit; }
+:root { color-scheme: light dark; --bg: #faf6eb; --ink: #102742; --muted: #3d4e66; }
+@media (prefers-color-scheme: dark) { :root { --bg: #102742; --ink: #faf6eb; --muted: #c9d8e6; } }
+body { max-width: 34rem; margin: 0 auto; padding: max(3rem, 14vh) 1.5rem 2rem; background: var(--bg); color: var(--ink); font: 1rem/1.5 system-ui, sans-serif; }
+h1 { margin: 0 0 .5rem; font-size: 1.75rem; line-height: 2rem; }
+p { margin: 0 0 1rem; color: var(--muted); }
+a { color: inherit; text-underline-offset: .2em; }
+:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 </style>
 <h1 id="state" role="status">Checking…</h1>
 <p id="detail"></p>

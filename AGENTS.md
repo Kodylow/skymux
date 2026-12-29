@@ -80,6 +80,9 @@ Also:
   `cargo test -p skymux-eval --test layers`; `skymux-dev layers --out layers.html` also draws the
   graph. If the check fails, move the code or pass in what it needs; don't reorder the list to get
   past it.
+- **One design system.** Colors, spacing, type and icons for every app and page are in
+  `docs/design-system.md`. `cargo test -p skymux-eval --test design` checks them. If it fails, use a value
+  from the guide; don't add one to get past it.
 - **The Rust side stays Rust.** No Node or TypeScript in the server, client, billing or tools.
 - **A speed claim comes with its evidence:** the exact command, the numbers before and after, and
   the machine. Say what you did not run. Use the `skymux-eval` skill.

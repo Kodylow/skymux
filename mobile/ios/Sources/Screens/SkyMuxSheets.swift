@@ -76,8 +76,9 @@ struct SkyMuxServerSheet: View {
                 .accessibilityHidden(true)
             input()
                 .textFieldStyle(.plain)
-                .padding(14)
-                .background(SkyColor.surface2)
+                .padding(16)
+                .frame(minHeight: 56)
+                .background(SkyColor.surface)
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(SkyColor.controlLine, lineWidth: 1))
                 .accessibilityLabel(label)
@@ -89,19 +90,20 @@ struct SkyMuxSettingsSheet: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var isConfirmingRemoval = false
-    @State private var isAdvancedOpen = false
     @State private var report: SkyMuxReport?
     @State private var reportMessage: String?
 
     var body: some View {
         SkyMuxSheet(title: "Settings", onClose: { dismiss() }) {
             server
-            sharing
-            problemReport
+            SkyMuxRows {
+                problemReport
+                SkyMuxDetailsRow(model: model)
+                sharing
+            }
             if model.savedConfig != nil {
                 advanced
             }
-            SkyMuxDetailsRow(model: model)
             SkyMuxPrivacyLink()
             Text("SkyMux \(Self.version)")
                 .font(.subheadline)
@@ -126,32 +128,35 @@ struct SkyMuxSettingsSheet: View {
         #endif
     }
 
-    @ViewBuilder
     private var server: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            SkyMuxRowLabel(
-                icon: "bolt.fill",
-                title: "Your own server",
-                subtitle: model.savedConfig?.hostLabel ?? "Not connected"
-            )
-            Button(model.savedConfig == nil ? "Connect your server" : "Connect a different server") {
-                model.isConnectingServer = true
+        SkyMuxRows {
+            if let config = model.savedConfig {
+                SkyMuxRow(title: "Your own server", subtitle: config.hostLabel) { EmptyView() }
             }
-            .buttonStyle(SkyMuxButtonStyle(isMain: false))
+            Button {
+                model.isConnectingServer = true
+            } label: {
+                SkyMuxRow(
+                    title: model.savedConfig == nil ? "Connect your server" : "Connect a different server"
+                ) { SkyMuxArrow() }
+            }
             if let previous = model.previousServer {
-                Button("Switch back to \(previous.hostLabel)") { model.usePreviousServer() }
-                    .buttonStyle(SkyMuxButtonStyle(isMain: false))
+                Button {
+                    model.usePreviousServer()
+                } label: {
+                    SkyMuxRow(title: "Switch back to \(previous.hostLabel)") { EmptyView() }
+                }
             }
             if model.savedConfig != nil {
                 Button {
                     isConfirmingRemoval = true
                 } label: {
-                    Text("Remove server").frame(maxWidth: .infinity).skyMuxTapTarget()
+                    SkyMuxRow(title: "Remove server") { EmptyView() }
                 }
                 .foregroundColor(SkyColor.danger)
             }
         }
-        .modifier(SkyMuxCard())
+        .buttonStyle(.plain)
     }
 
     private var sharing: some View {
@@ -162,35 +167,29 @@ struct SkyMuxSettingsSheet: View {
             )
             SkyMuxNote(text: SkyMuxSharing.summary, about: "Help make SkyMux faster", more: SkyMuxSharing.text)
         }
-        .modifier(SkyMuxCard())
+        .modifier(SkyMuxRowSpace())
     }
 
     private var problemReport: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 model.loadReport { text in
                     report = text.map(SkyMuxReport.init(text:))
                     reportMessage = text == nil ? "Turn SkyMux on first, so there is something to report." : nil
                 }
             } label: {
-                SkyMuxRowLabel(
-                    icon: "ladybug",
-                    title: "Report a problem",
-                    subtitle: "You choose who gets it."
-                )
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+                SkyMuxRow(title: "Report a problem", subtitle: "You choose who gets it.") { SkyMuxArrow() }
             }
             .buttonStyle(.plain)
             if let message = reportMessage {
-                SkyMuxMessage(text: message)
+                SkyMuxMessage(text: message).padding([.horizontal, .bottom], 16)
             }
         }
-        .modifier(SkyMuxCard())
+        .background(SkyColor.surface)
     }
 
     private var advanced: some View {
-        DisclosureGroup("Advanced", isExpanded: $isAdvancedOpen) {
+        SkyMuxFold(title: "Advanced") {
             VStack(alignment: .leading, spacing: 4) {
                 Toggle(
                     "Use Boost for nearby sites too",
@@ -202,9 +201,7 @@ struct SkyMuxSettingsSheet: View {
                     more: "Keep this on so that downloads and other connections survive a change between Wi‑Fi and mobile data. Off, sites closer to you than the server open directly. That can be faster on ordinary Wi‑Fi, but those connections break when you change network. SkyMux then tries most sites directly to find the closer ones, so any site may see your iPhone's internet address, and the Wi‑Fi can see which sites you open. While Boost can't be reached, sites open directly either way."
                 )
             }
-            .padding(.top, 12)
         }
-        .foregroundColor(SkyColor.ink)
         .modifier(SkyMuxCard())
     }
 
@@ -216,25 +213,18 @@ struct SkyMuxSettingsSheet: View {
 /// The numbers behind the main screen, while there are any.
 private struct SkyMuxDetailsRow: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
-    @State private var isOpen = false
 
     var body: some View {
         if model.engine != nil || model.lastFailureDetail != nil {
-            DisclosureGroup(isExpanded: $isOpen) {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let engine = model.engine {
-                        engineLines(engine)
-                    }
-                    if let detail = model.lastFailureDetail {
-                        SkyMuxValueLine(title: "Last problem", value: detail)
-                    }
+            SkyMuxFold(title: "Details") {
+                if let engine = model.engine {
+                    engineLines(engine)
                 }
-                .padding(.top, 12)
-            } label: {
-                SkyMuxRowLabel(icon: "list.bullet", title: "Details")
-                    .foregroundColor(SkyColor.ink)
+                if let detail = model.lastFailureDetail {
+                    SkyMuxValueLine(title: "Last problem", value: detail)
+                }
             }
-            .modifier(SkyMuxCard())
+            .modifier(SkyMuxRowSpace())
         }
     }
 
@@ -267,7 +257,7 @@ struct SkyMuxSheet<Content: View>: View {
 
     private var heading: some View {
         Text(title)
-            .font(.title3.weight(.semibold))
+            .font(.title.bold())
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityAddTraits(.isHeader)
     }
@@ -275,8 +265,8 @@ struct SkyMuxSheet<Content: View>: View {
     @ViewBuilder private var closeButton: some View {
         if let onClose = onClose {
             Button(action: onClose) { Text("Close").skyMuxTapTarget() }
-                .font(.body)
-                .foregroundColor(SkyColor.accent)
+                .font(.body.weight(.semibold))
+                .foregroundColor(SkyColor.ink)
         }
     }
 
@@ -303,7 +293,7 @@ struct SkyMuxSheet<Content: View>: View {
         }
         .background(SkyColor.bg.ignoresSafeArea())
         .foregroundColor(SkyColor.ink)
-        .tint(SkyColor.accent)
+        .tint(SkyColor.live)
     }
 }
 
@@ -326,8 +316,8 @@ private struct SkyMuxPrivacyLink: View {
         Link(destination: URL(string: "https://skymux.replit.app/privacy")!) {
             Text("Privacy policy").skyMuxTapTarget()
         }
-        .font(.subheadline)
-        .foregroundColor(SkyColor.accent)
+        .font(.subheadline.weight(.semibold))
+        .foregroundColor(SkyColor.ink)
     }
 }
 
@@ -343,7 +333,7 @@ struct SkyMuxMessage: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: "exclamationmark.triangle.fill")
+            Image(systemName: "exclamationmark.triangle")
                 .foregroundColor(SkyColor.caution)
                 .accessibilityHidden(true)
             Text(text).fixedSize(horizontal: false, vertical: true)
