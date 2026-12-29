@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Narrower than the other icons, so its point lines up with the switches above and below it. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp"
+    android:width="16dp"
     android:height="24dp"
     android:autoMirrored="true"
-    android:viewportWidth="24"
+    android:viewportWidth="16"
     android:viewportHeight="24">
     <path
-        android:pathData="M9,5 L16,12 L9,19"
-        android:strokeWidth="1.8"
+        android:pathData="M8,6 L14,12 L8,18"
+        android:strokeWidth="2"
         android:strokeColor="@android:color/white"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />

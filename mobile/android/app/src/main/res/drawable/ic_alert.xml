@@ -6,19 +6,19 @@
     android:viewportHeight="24">
     <path
         android:pathData="M12,4 L21.5,20 L2.5,20 Z"
-        android:strokeWidth="1.8"
+        android:strokeWidth="2"
         android:strokeColor="@android:color/white"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
         android:pathData="M12,10 L12,14.5"
-        android:strokeWidth="1.8"
+        android:strokeWidth="2"
         android:strokeColor="@android:color/white"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />
     <path
         android:pathData="M12,17.2 L12.01,17.2"
-        android:strokeWidth="1.8"
+        android:strokeWidth="2"
         android:strokeColor="@android:color/white"
         android:strokeLineCap="round"
         android:strokeLineJoin="round" />

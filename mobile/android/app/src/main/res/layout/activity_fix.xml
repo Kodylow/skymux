@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<merge xmlns:android="http://schemas.android.com/apk/res/android">
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <TextView
         android:id="@+id/intro"
@@ -28,11 +29,11 @@
             android:id="@+id/step_bar"
             style="@android:style/Widget.Material.ProgressBar.Horizontal"
             android:layout_width="match_parent"
-            android:layout_height="10dp"
+            android:layout_height="8dp"
             android:layout_marginTop="16dp"
             android:importantForAccessibility="no"
             android:progressDrawable="@drawable/bar"
-            android:progressTint="@color/sky_accent" />
+            android:progressTint="@color/sky_live" />
     </LinearLayout>
 
     <LinearLayout
@@ -55,7 +56,7 @@
             style="@style/Card"
             android:divider="@null"
             android:padding="16dp"
-            android:layout_marginBottom="24dp">
+            android:layout_marginBottom="16dp">
 
             <TextView
                 android:id="@+id/verdict"
@@ -74,7 +75,7 @@
                 android:id="@+id/without_bar"
                 style="@android:style/Widget.Material.ProgressBar.Horizontal"
                 android:layout_width="match_parent"
-                android:layout_height="10dp"
+                android:layout_height="8dp"
                 android:importantForAccessibility="no"
                 android:max="1000"
                 android:progressDrawable="@drawable/bar"
@@ -90,11 +91,11 @@
                 android:id="@+id/with_bar"
                 style="@android:style/Widget.Material.ProgressBar.Horizontal"
                 android:layout_width="match_parent"
-                android:layout_height="10dp"
+                android:layout_height="8dp"
                 android:importantForAccessibility="no"
                 android:max="1000"
                 android:progressDrawable="@drawable/bar"
-                android:progressTint="@color/sky_accent" />
+                android:progressTint="@color/sky_live" />
 
             <TextView
                 android:id="@+id/note"
@@ -104,16 +105,23 @@
                 android:layout_marginTop="16dp" />
         </LinearLayout>
 
-        <Button
-            android:id="@+id/numbers_toggle"
-            style="@style/Button.Text"
-            android:layout_width="wrap_content"
-            android:layout_marginStart="-20dp"
-            android:layout_marginTop="-12dp" />
+        <LinearLayout style="@style/Card">
 
-        <LinearLayout
-            android:id="@+id/numbers"
-            style="@style/Card" />
+            <dev.skymux.screens.RowView
+                android:id="@+id/numbers_toggle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/fix_numbers"
+                app:expands="true" />
+
+            <LinearLayout
+                android:id="@+id/numbers"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:divider="@drawable/divider"
+                android:orientation="vertical"
+                android:showDividers="middle" />
+        </LinearLayout>
     </LinearLayout>
 
     <TextView
@@ -124,15 +132,22 @@
         android:layout_marginTop="24dp"
         android:visibility="gone" />
 
-    <Button
-        android:id="@+id/action"
-        style="@style/Button.Main"
-        android:layout_marginTop="16dp"
-        android:visibility="gone" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:divider="@drawable/gap"
+        android:orientation="vertical"
+        android:showDividers="middle">
 
-    <Button
-        android:id="@+id/run"
-        style="@style/Button.Main"
-        android:layout_marginTop="16dp"
-        android:text="@string/fix_start" />
+        <Button
+            android:id="@+id/action"
+            style="@style/Button.Main"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/run"
+            style="@style/Button.Main"
+            android:text="@string/fix_start" />
+    </LinearLayout>
 </merge>

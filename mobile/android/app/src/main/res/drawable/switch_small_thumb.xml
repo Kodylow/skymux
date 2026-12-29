@@ -2,13 +2,13 @@
 <!-- A layer's margins, unlike an <inset>, are not treated as padding by Switch. -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item
-        android:bottom="3dp"
-        android:end="3dp"
-        android:start="3dp"
-        android:top="3dp">
+        android:bottom="4dp"
+        android:end="4dp"
+        android:start="4dp"
+        android:top="4dp">
         <shape android:shape="oval">
             <size android:width="24dp" android:height="24dp" />
-            <solid android:color="@android:color/white" />
+            <solid android:color="@color/sky_on_live" />
         </shape>
     </item>
 </layer-list>

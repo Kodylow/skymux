@@ -29,12 +29,20 @@ Version 0.10.0 was finished but never published.
   motion, the website, iPhone, Mac and extension dim it instead.
 - On iPhone, buttons and messages ease in when SkyMux changes state, instead of jumping.
 - **Screens say less.** The apps and the extension show what you need to decide, and keep the rest one
-  tap away: an info button in Settings, "Show the numbers" after a check on Android, and "More options"
+  tap away: an info button in Settings, "Numbers" after a check on Android, and "More options"
   in the extension's menu.
 - **Shorter screens in the apps.** Details moved from the home screen to Settings on Android, iPhone and
   the Mac. On Android, "Record this Wi-Fi" and the phone test are in Details, shaking to report is on the
   report screen, and Settings keeps its advanced part folded. On iPhone, saved pages and packing share
   one screen. "Pack for me" is now called "Pack before a flight" everywhere.
+- **One look everywhere.** The apps and the browser extension now share the website's colors, wing and
+  type, in light and dark. Orange marks the one thing to do, and teal means that SkyMux works.
+- **The big switch turns teal only when SkyMux works.** While it connects or waits, the switch stays grey,
+  and an icon on its thumb shows what is wrong. The text below no longer jumps.
+- **Rows open things and buttons do things.** Parts that fold keep one name and show an arrow, instead of
+  a button that changes from "Show" to "Hide". On Android and the Mac, using a pass code or your own server
+  are rows below the prices.
+- The home page says which Android and macOS versions SkyMux needs, instead of hiding it behind an icon.
 - The extension's menu says which site its last switch is for, and opens without its switches moving.
 
 ### Fixed

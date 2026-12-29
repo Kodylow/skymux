@@ -32,7 +32,7 @@ enum Notice: Equatable {
         case .boostUnavailable, .passEnded, .noPaymentYet, .expressNeedsBoost, .expressNotOffered, .expressNeedsLink:
             return .caution
         case .restoreFailed: return .danger
-        case .waitingForPayment, .boostReady, .settingsRestored, .onPlane: return .accent
+        case .waitingForPayment, .boostReady, .settingsRestored, .onPlane: return .quiet
         }
     }
 }

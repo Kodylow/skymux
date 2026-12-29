@@ -2,14 +2,14 @@
 <resources>
     <style name="Text.State" parent="">
         <item name="android:textSize">28sp</item>
-        <item name="android:lineHeight">34sp</item>
+        <item name="android:lineHeight">32sp</item>
         <item name="android:textStyle">bold</item>
         <item name="android:textColor">@color/sky_ink</item>
     </style>
 
     <style name="Text.Title" parent="">
         <item name="android:textSize">20sp</item>
-        <item name="android:lineHeight">26sp</item>
+        <item name="android:lineHeight">24sp</item>
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textColor">@color/sky_ink</item>
     </style>
@@ -38,10 +38,10 @@
     <style name="Button" parent="@android:style/Widget.Material.Button.Borderless">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:minHeight">52dp</item>
+        <item name="android:minHeight">56dp</item>
         <item name="android:stateListAnimator">@animator/button_press</item>
-        <item name="android:paddingStart">20dp</item>
-        <item name="android:paddingEnd">20dp</item>
+        <item name="android:paddingStart">24dp</item>
+        <item name="android:paddingEnd">24dp</item>
         <item name="android:paddingTop">12dp</item>
         <item name="android:paddingBottom">12dp</item>
         <item name="android:textAllCaps">false</item>
@@ -53,7 +53,7 @@
 
     <style name="Button.Main">
         <item name="android:background">@drawable/button_main</item>
-        <item name="android:textColor">@color/sky_on_accent</item>
+        <item name="android:textColor">@color/sky_on_action</item>
     </style>
 
     <style name="Button.Quiet">
@@ -63,13 +63,21 @@
     <style name="Button.Text">
         <item name="android:minHeight">48dp</item>
         <item name="android:background">@drawable/button_text</item>
-        <item name="android:textColor">@color/sky_accent</item>
+    </style>
+
+    <!-- Starts where the text above it starts. -->
+    <style name="Button.Text.Inline">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:minWidth">48dp</item>
+        <item name="android:gravity">start|center_vertical</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
     </style>
 
     <style name="Input" parent="">
         <item name="android:layout_width">match_parent</item>
         <item name="android:layout_height">wrap_content</item>
-        <item name="android:minHeight">52dp</item>
+        <item name="android:minHeight">56dp</item>
         <item name="android:background">@drawable/input</item>
         <item name="android:paddingStart">16dp</item>
         <item name="android:paddingEnd">16dp</item>
@@ -108,10 +116,9 @@
         <item name="android:layout_height">wrap_content</item>
         <item name="android:minHeight">48dp</item>
         <item name="android:showText">false</item>
-        <item name="android:switchMinWidth">60dp</item>
+        <item name="android:switchMinWidth">52dp</item>
         <item name="android:track">@drawable/switch_small_track</item>
         <item name="android:thumb">@drawable/switch_small_thumb</item>
-        <item name="android:thumbTint">@color/switch_thumb</item>
         <item name="android:trackTint">@color/switch_track</item>
     </style>
 </resources>

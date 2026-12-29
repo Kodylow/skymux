@@ -5,11 +5,11 @@ import Foundation
 import Vision
 
 let expected: [String: [String]] = [
-    "off": ["Off", "Turn on for steadier", "Get Boost"],
+    "off": ["Off", "Get Boost"],
     "permission": ["Allow SkyMux to connect", "sends us nothing about your browsing", "Privacy policy", "Continue", "Not now"],
     "declined": ["Allow SkyMux to connect", "needs your OK"],
-    "connecting": ["Connecting", "This can take a few seconds"],
-    "on": ["Working on this", "Fix slow internet"],
+    "connecting": ["Connecting"],
+    "on": ["Fix slow internet", "Get Boost"],
     "slow": ["is slow", "Try Boost"],
     "sign-in": ["Sign in to the", "Open sign-in page"],
     "no-internet": ["No internet"],

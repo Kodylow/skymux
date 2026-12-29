@@ -10,7 +10,6 @@ import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.view.View
 import android.widget.EditText
-import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
 import dev.skymux.BuildConfig
@@ -70,7 +69,7 @@ class SettingsActivity : Page() {
 
     private fun showAdvanced(show: Boolean) {
         showsAdvanced = show
-        findViewById<Button>(R.id.advanced_toggle).setText(if (show) R.string.advanced_hide else R.string.advanced_show)
+        findViewById<RowView>(R.id.advanced_toggle).isUnfolded = show
         findViewById<View>(R.id.advanced).show(show)
     }
 

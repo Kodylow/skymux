@@ -29,25 +29,15 @@
         android:textOff="@string/turn_off"
         android:textOn="@string/turn_on"
         android:thumb="@drawable/switch_main_thumb"
-        android:thumbTint="@color/switch_thumb"
         android:track="@drawable/switch_main_track"
-        android:trackTint="@color/switch_track" />
-
-    <ImageView
-        android:id="@+id/state_icon"
-        android:layout_width="28dp"
-        android:layout_height="28dp"
-        android:layout_marginTop="20dp"
-        android:importantForAccessibility="no"
-        android:visibility="gone"
-        tools:src="@drawable/ic_wifi_alert" />
+        android:trackTint="@color/sky_control_line" />
 
     <TextView
         android:id="@+id/state_title"
         style="@style/Text.State"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="20dp"
+        android:layout_marginTop="24dp"
         android:accessibilityHeading="true"
         android:accessibilityLiveRegion="polite"
         android:gravity="center"
@@ -66,16 +56,14 @@
     <Button
         android:id="@+id/state_action"
         style="@style/Button.Main"
-        android:layout_width="wrap_content"
-        android:layout_marginTop="20dp"
+        android:layout_marginTop="24dp"
         android:visibility="gone"
         tools:text="@string/state_failed_action" />
 
     <Button
         android:id="@+id/state_second_action"
         style="@style/Button.Text"
-        android:layout_width="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="8dp"
         android:visibility="gone"
         tools:text="@string/continue_without_boost" />
 </LinearLayout>

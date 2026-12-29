@@ -1,7 +1,7 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-/// The main screen: one switch, one state, one sentence.
+/// The main screen: one switch, one state, and a sentence only when it changes what to do.
 public struct SkyMuxHomeView: View {
     @ObservedObject private var model: SkyMuxCompanionViewModel
     @Environment(\.scenePhase) private var scenePhase
@@ -33,21 +33,23 @@ public struct SkyMuxHomeView: View {
                         .animation(stateChange, value: model.state)
                 }
                 .padding(.vertical, 32)
-                VStack(spacing: 12) {
+                VStack(spacing: 16) {
                     if model.asksToShare {
                         shareQuestion
                     }
-                    if let checkup = model.checkup {
-                        fixRow(checkup)
-                    }
-                    if model.state != .slow {
-                        boostRow
-                    }
-                    if model.state == .boost && model.offersExpress {
-                        expressRow
-                    }
-                    if model.offersPacking || !model.savedPages.isEmpty {
-                        SkyMuxSavedPagesRow(model: model, isOpen: $isShowingPacking)
+                    SkyMuxRows {
+                        if let checkup = model.checkup {
+                            fixRow(checkup)
+                        }
+                        if model.state != .slow {
+                            boostRow
+                        }
+                        if model.state == .boost && model.offersExpress {
+                            expressRow
+                        }
+                        if model.offersPacking || !model.savedPages.isEmpty {
+                            SkyMuxSavedPagesRow(model: model, isOpen: $isShowingPacking)
+                        }
                     }
                 }
                 .animation(stateChange, value: model.state)
@@ -58,7 +60,7 @@ public struct SkyMuxHomeView: View {
         }
         .background(SkyColor.bg.ignoresSafeArea())
         .foregroundColor(SkyColor.ink)
-        .tint(SkyColor.accent)
+        .tint(SkyColor.live)
         .onAppear { model.loadInitialState() }
         .onChange(of: model.state) { SkyMuxFeedback.stateChanged(to: $0) }
         .task(id: isPolling) { await poll() }
@@ -105,7 +107,8 @@ public struct SkyMuxHomeView: View {
     }
 
     private var header: some View {
-        HStack {
+        HStack(spacing: 8) {
+            SkyMuxWing().frame(width: 24, height: 24).accessibilityHidden(true)
             Text("SkyMux")
                 .font(.title3.weight(.semibold))
                 .accessibilityAddTraits(.isHeader)
@@ -124,23 +127,17 @@ public struct SkyMuxHomeView: View {
 
     private var mainSwitch: some View {
         Toggle("SkyMux", isOn: Binding(get: { model.isSwitchOn }, set: { model.setOn($0) }))
-            .toggleStyle(SkyMuxSwitchStyle(isWaiting: model.state.isWaiting))
+            .toggleStyle(SkyMuxSwitchStyle(isLive: model.state.isLive, icon: stateIcon, iconColor: stateColor))
     }
 
     private var stateText: some View {
-        VStack(spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                if let icon = stateIcon {
-                    Image(systemName: icon)
-                        .foregroundColor(stateColor)
-                        .accessibilityHidden(true)
-                }
-                Text(model.state.title)
+        VStack(spacing: 4) {
+            Text(model.state.title).font(.title.bold())
+            if let sentence = model.state.sentence {
+                Text(sentence)
+                    .font(.body)
+                    .foregroundColor(SkyColor.inkMuted)
             }
-            .font(.title.bold())
-            Text(model.state.sentence)
-                .font(.body)
-                .foregroundColor(SkyColor.inkMuted)
         }
         .multilineTextAlignment(.center)
         .fixedSize(horizontal: false, vertical: true)
@@ -149,11 +146,11 @@ public struct SkyMuxHomeView: View {
 
     private var stateIcon: String? {
         switch model.state {
-        case .needsPermission: return "hand.raised.fill"
-        case .failed: return "exclamationmark.triangle.fill"
+        case .needsPermission: return "hand.raised"
+        case .failed: return "exclamationmark.triangle"
         case .signIn, .slow, .reconnecting, .boostAway: return "wifi.exclamationmark"
         case .noInternet: return "wifi.slash"
-        case .boost: return "bolt.fill"
+        case .boost: return "bolt"
         case .off, .connecting, .on: return nil
         }
     }
@@ -162,7 +159,7 @@ public struct SkyMuxHomeView: View {
         switch model.state {
         case .failed: return SkyColor.danger
         case .needsPermission, .signIn, .noInternet, .slow, .reconnecting, .boostAway: return SkyColor.caution
-        case .off, .connecting, .on, .boost: return SkyColor.accent
+        case .off, .connecting, .on, .boost: return SkyColor.live
         }
     }
 
@@ -205,10 +202,8 @@ public struct SkyMuxHomeView: View {
         Button {
             isShowingFix = true
         } label: {
-            SkyMuxRow(icon: "stethoscope", title: "Fix slow internet") {
-                Image(systemName: "chevron.right")
-                    .foregroundColor(SkyColor.inkMuted)
-                    .accessibilityHidden(true)
+            SkyMuxRow(icon: "wifi.exclamationmark", title: "Fix slow internet") {
+                SkyMuxArrow()
             }
         }
         .buttonStyle(.plain)
@@ -239,9 +234,7 @@ public struct SkyMuxHomeView: View {
                 title: "Open a page in Express",
                 subtitle: "Your server can read it."
             ) {
-                Image(systemName: "arrow.up.right")
-                    .foregroundColor(SkyColor.inkMuted)
-                    .accessibilityHidden(true)
+                SkyMuxArrow(leavesApp: true)
             }
         }
         .buttonStyle(.plain)
@@ -254,18 +247,16 @@ public struct SkyMuxHomeView: View {
             Button {
                 model.isConnectingServer = true
             } label: {
-                SkyMuxRow(icon: "bolt.fill", title: "Get Boost", subtitle: "Optional, for slow Wi‑Fi") {
-                    Image(systemName: "chevron.right")
-                        .foregroundColor(SkyColor.inkMuted)
-                        .accessibilityHidden(true)
+                SkyMuxRow(icon: "bolt", title: "Get Boost", subtitle: "Optional, for slow Wi‑Fi") {
+                    SkyMuxArrow()
                 }
             }
             .buttonStyle(.plain)
         } else {
             Toggle(isOn: Binding(get: { model.isBoostOn }, set: { model.setBoost($0) })) {
-                SkyMuxRowLabel(icon: "bolt.fill", title: "Boost", subtitle: model.savedConfig?.hostLabel)
+                SkyMuxRowLabel(icon: "bolt", title: "Boost", subtitle: model.savedConfig?.hostLabel)
             }
-            .modifier(SkyMuxCard())
+            .modifier(SkyMuxRowSpace())
         }
     }
 }
@@ -289,9 +280,7 @@ private struct SkyMuxSavedPagesRow: View {
             isOpen = true
         } label: {
             SkyMuxRow(icon: "bookmark", title: "Saved pages", subtitle: subtitle) {
-                Image(systemName: "chevron.right")
-                    .foregroundColor(SkyColor.inkMuted)
-                    .accessibilityHidden(true)
+                SkyMuxArrow()
             }
         }
         .buttonStyle(.plain)
@@ -303,44 +292,58 @@ private struct SkyMuxSavedPagesRow: View {
 
 // MARK: - Shared pieces
 
-/// The 120 by 64 switch from the design system. VoiceOver sees an ordinary switch.
+/// The wing on the app's icon and on every SkyMux app and page.
+struct SkyMuxWing: Shape {
+    func path(in rect: CGRect) -> Path {
+        let scale = min(rect.width, rect.height) / 32
+        let points = [(1, 5), (31, 3), (17, 30), (15, 17), (5, 19), (11, 14)].map {
+            CGPoint(x: rect.minX + CGFloat($0.0) * scale, y: rect.minY + CGFloat($0.1) * scale)
+        }
+        return Path { path in
+            path.addLines(points)
+            path.closeSubpath()
+        }
+    }
+}
+
+/// The 128 by 64 switch from the design system. The thumb is where the person put it, and holds the
+/// state's icon. The track has its color only while SkyMux works. VoiceOver sees an ordinary switch.
 struct SkyMuxSwitchStyle: ToggleStyle {
-    let isWaiting: Bool
+    let isLive: Bool
+    let icon: String?
+    let iconColor: Color
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isFaded = false
 
     func makeBody(configuration: Configuration) -> some View {
         Button {
             configuration.isOn.toggle()
         } label: {
             Capsule()
-                .fill(configuration.isOn ? SkyColor.accent : SkyColor.controlLine)
-                .opacity(isFaded ? 0.45 : 1)
-                .frame(width: 120, height: 64)
-                .overlay(
-                    Circle()
-                        .fill(configuration.isOn ? SkyColor.onAccent : SkyColor.surface)
-                        .frame(width: 52, height: 52)
-                        .padding(6),
-                    alignment: configuration.isOn ? .trailing : .leading
-                )
+                .fill(isLive ? SkyColor.live : SkyColor.controlLine)
+                .frame(width: 128, height: 64)
+                .overlay(thumb.padding(8), alignment: configuration.isOn ? .trailing : .leading)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85), value: configuration.isOn)
-        .onAppear { updateFade(isWaiting) }
-        .onChange(of: isWaiting) { updateFade($0) }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: isLive)
         .accessibilityRepresentation {
             Toggle(isOn: configuration.$isOn) { configuration.label }
         }
     }
 
-    private func updateFade(_ waiting: Bool) {
-        if waiting && !reduceMotion {
-            withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { isFaded = true }
-        } else {
-            withAnimation(.easeOut(duration: 0.2)) { isFaded = false }
-        }
+    private var thumb: some View {
+        Circle()
+            .fill(SkyColor.onLive)
+            .frame(width: 48, height: 48)
+            .overlay {
+                if let icon = icon {
+                    // The thumb doesn't grow with the text, so its icon doesn't either.
+                    Image(systemName: icon)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundColor(iconColor)
+                }
+            }
     }
 }
 #endif

@@ -30,6 +30,8 @@ from urllib.parse import quote
 from phone import APP, HELPERS, Screen, adb, full_id, install_helpers, shell
 
 PAGE = "https://www.google.com/generate_204"
+# Hundreds of MB. Cloudflare's speed test refuses machines that share a busy address.
+BIG_FILE = "https://dl.google.com/android/repository/android-ndk-r26d-linux.zip"
 RELAY_PORT = 8444
 SKYMUX = Path(sys.argv[1]).resolve()
 SHOTS = Path(sys.argv[2])
@@ -309,8 +311,8 @@ def moving_between_networks_interrupts_nothing(_):
     before = moves()
     try:
         with ThreadPoolExecutor(1) as pool:
-            # Cloudflare refuses 100 MB. Without a pace, a fast machine is done before the move.
-            going = pool.submit(load, "https://speed.cloudflare.com/__down?bytes=50000000", seconds=60, paced=True)
+            # Without a pace, a fast machine is done before the move.
+            going = pool.submit(load, BIG_FILE, seconds=60, paced=True)
             time.sleep(1.5)
             assert not going.done(), f"over before the move: {going.result()}"
             shell("svc wifi disable")

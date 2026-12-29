@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The space between two buttons. A hidden button takes its space with it. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <size android:height="12dp" />
+</shape>

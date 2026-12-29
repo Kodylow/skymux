@@ -10,10 +10,10 @@ struct SkyMuxButtonStyle: ButtonStyle {
             .font(.body.weight(.semibold))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .foregroundColor(isMain ? SkyColor.onAccent : SkyColor.ink)
-            .background(isMain ? SkyColor.accent : SkyColor.surface2)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, minHeight: 56)
+            .foregroundColor(isMain ? SkyColor.onAction : SkyColor.ink)
+            .background(isMain ? SkyColor.action : SkyColor.surface2)
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .opacity(configuration.isPressed ? 0.8 : 1)
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1)
@@ -35,20 +35,74 @@ struct SkyMuxCard: ViewModifier {
             .padding(16)
             .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
             .background(SkyColor.surface)
-            .clipShape(RoundedRectangle(cornerRadius: 20))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// Rows that belong together, on one card with a line between them.
+struct SkyMuxRows<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 1) { content() }
+            .background(SkyColor.line)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// One line of `SkyMuxRows`.
+struct SkyMuxRowSpace: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 16)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+            .background(SkyColor.surface)
+            .contentShape(Rectangle())
+    }
+}
+
+/// A row that keeps the rest until it is asked for.
+struct SkyMuxFold<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    @State private var isOpen = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isOpen) {
+            VStack(alignment: .leading, spacing: 12) { content() }
+                .padding(.vertical, 8)
+                .tint(SkyColor.live)
+        } label: {
+            Text(title).foregroundColor(SkyColor.ink)
+        }
+        .tint(SkyColor.inkMuted)
+    }
+}
+
+/// Says that a row opens another screen, or another app.
+struct SkyMuxArrow: View {
+    var leavesApp = false
+
+    var body: some View {
+        Image(systemName: leavesApp ? "arrow.up.right" : "chevron.right")
+            .foregroundColor(SkyColor.inkMuted)
+            .accessibilityHidden(true)
     }
 }
 
 struct SkyMuxRowLabel: View {
-    let icon: String
+    var icon: String?
     let title: String
     var subtitle: String?
 
     var body: some View {
         HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundColor(SkyColor.accent)
-                .accessibilityHidden(true)
+            if let icon = icon {
+                Image(systemName: icon)
+                    .frame(minWidth: 24)
+                    .accessibilityHidden(true)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.body)
                 if let subtitle = subtitle {
@@ -63,19 +117,18 @@ struct SkyMuxRowLabel: View {
 }
 
 struct SkyMuxRow<Trailing: View>: View {
-    let icon: String
+    var icon: String?
     let title: String
     var subtitle: String?
     @ViewBuilder let trailing: () -> Trailing
 
     var body: some View {
-        HStack {
+        HStack(spacing: 8) {
             SkyMuxRowLabel(icon: icon, title: title, subtitle: subtitle)
-            Spacer()
+            Spacer(minLength: 0)
             trailing()
         }
-        .contentShape(Rectangle())
-        .modifier(SkyMuxCard())
+        .modifier(SkyMuxRowSpace())
     }
 }
 
@@ -143,7 +196,7 @@ enum SkyMuxFeedback {
     /// Tell VoiceOver once, and give one light tap when SkyMux turns on or fails.
     static func stateChanged(to state: SkyMuxHomeState) {
         #if canImport(UIKit)
-        UIAccessibility.post(notification: .announcement, argument: "\(state.title). \(state.sentence)")
+        UIAccessibility.post(notification: .announcement, argument: state.spoken)
         switch state {
         case .on, .boost, .failed:
             UIImpactFeedbackGenerator(style: .light).impactOccurred()

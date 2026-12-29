@@ -8,13 +8,13 @@
     <style name="Theme.SkyMux" parent="Theme.SkyMux.Base">
         <item name="android:windowBackground">@color/sky_bg</item>
         <item name="android:colorBackground">@color/sky_surface</item>
-        <item name="android:colorPrimary">@color/sky_accent</item>
-        <item name="android:colorAccent">@color/sky_accent</item>
+        <item name="android:colorPrimary">@color/sky_live</item>
+        <item name="android:colorAccent">@color/sky_live</item>
         <item name="android:textColorPrimary">@color/sky_ink</item>
         <item name="android:textColorSecondary">@color/sky_ink_muted</item>
         <item name="android:textColorHint">@color/sky_ink_muted</item>
         <item name="android:colorControlNormal">@color/sky_control_line</item>
-        <item name="android:colorControlActivated">@color/sky_accent</item>
+        <item name="android:colorControlActivated">@color/sky_live</item>
         <item name="android:colorControlHighlight">@color/sky_ripple</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>

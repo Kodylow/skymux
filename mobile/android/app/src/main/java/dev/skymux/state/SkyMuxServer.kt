@@ -21,7 +21,7 @@ private fun serverName(context: Context, address: String): String =
     if (isSkyMuxServer(address)) {
         context.getString(R.string.skymux_server)
     } else {
-        address.substringAfter("://").substringBefore('/')
+        address.substringAfter("://").substringBefore('/').removeSuffix(":443")
     }
 
 internal fun isSkyMuxServer(address: String): Boolean = ServerAddress.parse(address)?.host == SkyMuxServer.HOST

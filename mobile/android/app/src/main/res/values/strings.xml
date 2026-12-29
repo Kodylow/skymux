@@ -13,6 +13,9 @@
     <string name="paste">Paste</string>
     <string name="turn_on">On</string>
     <string name="turn_off">Off</string>
+    <!-- Read by screen readers on a row that folds. -->
+    <string name="unfolded">Open</string>
+    <string name="folded">Closed</string>
     <string name="settings">Settings</string>
     <string name="details">Details</string>
     <string name="privacy_policy">Privacy policy</string>
@@ -123,8 +126,7 @@
     <string name="next_pages_summary">Your server can read them. Only on Wi‑Fi.</string>
     <string name="next_pages_text">The words of up to 12 stories an Express page links to, so a tap shows them at once. Your server can read them. Only on Wi‑Fi.</string>
     <string name="pack">Pack before a flight</string>
-    <string name="pack_show">Choose what to pack</string>
-    <string name="pack_hide">Hide these choices</string>
+    <string name="pack_what">What to pack</string>
     <string name="pack_summary">Keeps saved pages current. Your server can read them.</string>
     <string name="pack_text">Keeps saved pages current on good Wi‑Fi, even while SkyMux is off. Your server loads them and can read them.</string>
     <string name="pack_links">Stories your pages link to</string>
@@ -174,13 +176,11 @@
     <string name="direct_remove_accept">Use Boost</string>
 
     <!-- Boost setup -->
-    <string name="boost_about">Several connections at once, for slow, crowded Wi‑Fi.</string>
+    <string name="boost_about">Several connections at once, for slow, crowded Wi‑Fi. No account needed.</string>
     <string name="buy_pass">Flight Pass · 24 hours · $4.99</string>
     <string name="buy_monthly">Monthly · $14.99 a month</string>
-    <string name="use_own_server">Use your own server, free</string>
-    <string name="have_pass_code">I have a pass code</string>
-    <string name="use_pass_code">Use a pass code</string>
-    <string name="pass_terms">No account needed.</string>
+    <string name="use_own_server">Use your own server for free</string>
+    <string name="have_pass_code">Use a pass code</string>
     <string name="enter_pass_code">Enter your pass code</string>
     <string name="pass_code">Pass code</string>
     <string name="pass_code_hint" translatable="false">SKYMUX-…</string>
@@ -267,8 +267,7 @@
     <string name="fix_without">Without SkyMux</string>
     <string name="fix_with">With SkyMux</string>
     <string name="fix_note">Middle result of %1$d page loads each way.</string>
-    <string name="fix_show_numbers">Show the numbers</string>
-    <string name="fix_hide_numbers">Hide the numbers</string>
+    <string name="fix_numbers">Numbers</string>
     <string name="fix_wifi_delay">Delay to the router</string>
     <string name="fix_internet_delay">Delay to the internet</string>
     <string name="fix_busy_delay">Delay when busy</string>
@@ -349,15 +348,13 @@
     <string name="mobile_accept">Use mobile data</string>
     <string name="shake">Shake to report a problem</string>
     <string name="shake_text">Turbulence can set this off.</string>
-    <string name="advanced_show">Show advanced settings</string>
-    <string name="advanced_hide">Hide advanced settings</string>
+    <string name="advanced">Advanced</string>
     <string name="version">Version %1$s</string>
 
     <!-- Report a problem -->
     <string name="report_note">What happened? (optional)</string>
     <string name="report_contents">Goes to the SkyMux developers with the app version, phone model, network and flight details, and recent app and system log lines. Access tokens, email addresses and IP addresses are removed when recognised.</string>
-    <string name="report_show">Show exactly what is sent</string>
-    <string name="report_hide">Hide</string>
+    <string name="report_what">What gets sent</string>
     <string name="report_send">Send report</string>
     <string name="report_sending">Sending…</string>
     <string name="report_share">Share it another way</string>

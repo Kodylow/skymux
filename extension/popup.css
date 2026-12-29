@@ -1,56 +1,29 @@
-/* Colours and spacing come from the SkyMux design tokens. */
+/* The colors, type and spacing of docs/design-system.md. */
 :root {
   color-scheme: light dark;
-  --bg: #f4f7fa;
-  --surface: #ffffff;
-  --surface-2: #e9eef4;
-  --ink: #0f1b2d;
-  --ink-muted: #4b5b70;
-  --line: #d5dde6;
-  --control-line: #6f7f93;
-  --accent: #0b7268;
-  --on-accent: #ffffff;
-  --accent-soft: #ddf3ef;
-  --caution: #8a5200;
-  --caution-soft: #fff1d9;
-  --danger: #b3261e;
-  --danger-soft: #fce8e6;
-  --space-4: 4px;
-  --space-8: 8px;
-  --space-12: 12px;
-  --space-16: 16px;
-  --space-24: 24px;
-  --space-32: 32px;
-  --space-48: 48px;
-  --radius-control: 12px;
-  --radius-card: 20px;
-  --radius-pill: 999px;
-  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --fast: 120ms;
-  --base: 200ms;
-  --slow: 320ms;
-  --ease: cubic-bezier(.2,0,0,1);
+  --bg: #faf6eb;
+  --surface-2: #f0e8d6;
+  --ink: #102742;
+  --ink-muted: #3d4e66;
+  --line: #e3d9c3;
+  --control-line: #647187;
+  --action: #ef5429;
+  --on-action: #08192c;
+  --live: #0b7268;
+  --on-live: #ffffff;
+  --ease: cubic-bezier(.23, 1, .32, 1);
 }
 @media (prefers-color-scheme: dark) {
-:root {
-  --bg: #090d16;
-  --surface: #111a2e;
-  --surface-2: #1b2740;
-  --ink: #f8fafc;
-  --ink-muted: #a3b1c6;
-  --line: #24324b;
-  --control-line: #7285a0;
-  --accent: #2dd4bf;
-  --on-accent: #06231f;
-  --accent-soft: #10312f;
-  --caution: #fbbf24;
-  --caution-soft: #33270f;
-  --danger: #fca5a5;
-  --danger-soft: #3a1a1e;
-}
-}
-@media (prefers-reduced-motion: reduce) {
-:root { --fast: 0ms; --base: 0ms; --slow: 0ms; }
+  :root {
+    --bg: #102742;
+    --surface-2: #24496f;
+    --ink: #faf6eb;
+    --ink-muted: #c9d8e6;
+    --line: #2b4c6f;
+    --control-line: #8fa4be;
+    --live: #2dd4bf;
+    --on-live: #102742;
+  }
 }
 
 * { box-sizing: border-box; }
@@ -58,56 +31,56 @@
 body {
   width: 320px;
   margin: 0;
-  padding: var(--space-16);
+  padding: 16px;
   background: var(--bg);
   color: var(--ink);
-  font: 16px/24px var(--font);
+  font: 16px/24px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 p, dl, dd { margin: 0; }
 .row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-16);
-  min-height: 44px;
+  gap: 16px;
+  min-height: 48px;
 }
-#express { margin-bottom: var(--space-12); border-bottom: 1px solid var(--line); padding-bottom: var(--space-12); }
-#express p { margin-top: var(--space-8); color: var(--ink-muted); font-size: 14px; line-height: 20px; }
+#express { margin-bottom: 12px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+#express p { margin-top: 8px; color: var(--ink-muted); font-size: 14px; line-height: 20px; }
 button {
   width: 100%;
-  min-height: 44px;
+  min-height: 56px;
   border: 0;
-  border-radius: var(--radius-control);
-  background: var(--accent);
-  color: var(--on-accent);
+  border-radius: 12px;
+  background: var(--action);
+  color: var(--on-action);
   font: inherit;
   font-weight: 600;
   cursor: pointer;
-  transition: transform var(--fast) var(--ease);
+  transition: transform .16s var(--ease);
 }
 button:active { transform: scale(.97); }
 @media (prefers-reduced-motion: reduce) { button:active { opacity: .8; transform: none; } }
 label.row { cursor: pointer; }
-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.title { font-size: 20px; line-height: 26px; font-weight: 600; }
+button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+.title { font-size: 20px; line-height: 24px; font-weight: 600; }
 #about { color: var(--ink-muted); font-size: 14px; line-height: 20px; }
 #site { overflow-wrap: anywhere; }
-#site-row, details { margin-top: var(--space-12); border-top: 1px solid var(--line); padding-top: var(--space-4); }
-summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; cursor: pointer; list-style: none; }
+#site-row, details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+summary { display: flex; align-items: center; justify-content: space-between; min-height: 48px; font-weight: 600; cursor: pointer; list-style: none; }
 summary::after { content: "+"; color: var(--ink-muted); font-size: 20px; }
 details[open] > summary::after { content: "\2212"; }
-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-#today { margin-top: var(--space-4); color: var(--ink-muted); font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
+summary:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+#today { margin-top: 4px; color: var(--ink-muted); font-size: 14px; line-height: 20px; font-variant-numeric: tabular-nums; }
 
 /* The switch is a real checkbox, so it works by keyboard and with a screen reader. */
 input[role="switch"] {
   flex: none;
   appearance: none;
   position: relative;
-  width: 48px;
-  height: 28px;
+  width: 52px;
+  height: 32px;
   margin: 0;
-  border-radius: var(--radius-pill);
+  border-radius: 99px;
   background: var(--control-line);
   cursor: pointer;
 }
@@ -115,13 +88,15 @@ input[role="switch"]::after {
   content: "";
   position: absolute;
   inset: 4px auto auto 4px;
-  width: 20px;
-  height: 20px;
+  width: 24px;
+  height: 24px;
   border-radius: 50%;
-  background: var(--surface);
+  background: var(--on-live);
 }
-.ready input[role="switch"] { transition: background var(--base) var(--ease); }
-.ready input[role="switch"]::after { transition: transform var(--base) var(--ease); }
-input[role="switch"]:checked { background: var(--accent); }
-input[role="switch"]:checked::after { background: var(--on-accent); transform: translateX(20px); }
-input[role="switch"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+.ready input[role="switch"] { transition: background .2s var(--ease); }
+.ready input[role="switch"]::after { transition: transform .2s var(--ease); }
+}
+input[role="switch"]:checked { background: var(--live); }
+input[role="switch"]:checked::after { transform: translateX(20px); }
+input[role="switch"]:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
