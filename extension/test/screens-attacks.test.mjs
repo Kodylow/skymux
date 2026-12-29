@@ -65,7 +65,7 @@ const test = (name, run) =>
       await send(["mousePressed", "mouseReleased"].map((type) => ["Input.dispatchMouseEvent", { type, x, y, button, clickCount: 1 }]));
     };
     browser.top = () => browser.inExtension(TOP);
-    browser.live = async (title) => { await until(async () => !(await browser.top()).copy && (await browser.evaluate("document.querySelector('h1')?.textContent")) === title, title); };
+    browser.live = async (title) => { await until(async () => (await browser.top())?.copy === false && (await browser.evaluate("document.querySelector('h1')?.textContent")) === title, title); };
     browser.settled = () => sleep(4000);
     try {
       await browser.inWorker("chrome.storage.local.set({ on: false })");
