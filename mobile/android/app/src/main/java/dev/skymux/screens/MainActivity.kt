@@ -1,5 +1,6 @@
 package dev.skymux.screens
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
@@ -27,6 +28,7 @@ import dev.skymux.flight.FlightMemory
 import dev.skymux.state.AppLogBuffer
 import dev.skymux.state.AppPrefs
 import dev.skymux.state.BoostSetup
+import dev.skymux.state.BounceFilter
 import dev.skymux.state.CredentialStore
 import dev.skymux.state.CurrentFlight
 import dev.skymux.state.EarlyStart
@@ -60,7 +62,6 @@ class MainActivity : Page() {
     private var rendering = false
 
     private var preparedOn: Network? = null
-    private var tappedAt = NEVER
 
     /** The consent screen or Android's own prompt is in front, and the answer is likely yes. */
     private var isAsking = false
@@ -82,6 +83,7 @@ class MainActivity : Page() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility") // The switch still handles every touch that it is given.
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppLogBuffer.installCrashHandler(this)
@@ -92,7 +94,10 @@ class MainActivity : Page() {
         shake = ShakeDetector(this) { open(ReportActivity::class.java) }
         switch = findViewById(R.id.main_switch)
         boostSwitch = findViewById(R.id.boost_switch)
-        switch.setOnCheckedChangeListener { _, on -> if (!rendering && !isSecondTap(on)) if (on) turnOn() else turnOff() }
+        switch.setOnCheckedChangeListener { _, on -> if (!rendering) if (on) turnOn() else turnOff() }
+        // A finger that bounces would undo its own tap.
+        val bounce = BounceFilter()
+        switch.setOnTouchListener { _, touch -> bounce.ignores(touch.actionMasked, touch.eventTime) }
         boostSwitch.setOnCheckedChangeListener { _, on -> if (!rendering) setBoost(on) }
         onTap(R.id.settings) { open(SettingsActivity::class.java) }
         onTap(R.id.boost_row) { open(BoostActivity::class.java) }
@@ -168,19 +173,6 @@ class MainActivity : Page() {
             else -> EarlyStart.networkChanged(SkyMuxBridge.NETWORK_CHANGED)
         }
         preparedOn = network
-    }
-
-    /** A finger that bounces on the switch would undo its own tap. */
-    private fun isSecondTap(on: Boolean): Boolean {
-        val now = SystemClock.elapsedRealtime()
-        if (now - tappedAt >= BOUNCE_MS) {
-            tappedAt = now
-            return false
-        }
-        rendering = true
-        switch.isChecked = !on
-        rendering = false
-        return true
     }
 
     private fun turnOn() {
@@ -399,7 +391,6 @@ class MainActivity : Page() {
         private const val REQUEST_CONSENT = 1
         private const val REFRESH_MS = 1_000L
         private const val REFRESH_AWAITED_MS = 100L
-        private const val BOUNCE_MS = 200L
         private const val NO_ANSWER_MS = 5_000L
         private const val STOPPING_MS = 3_000L
         private const val NEVER = Long.MIN_VALUE / 2
