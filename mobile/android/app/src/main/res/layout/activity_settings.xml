@@ -16,7 +16,8 @@
             android:id="@+id/flights_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/on_flights" />
+            android:title="@string/on_flights"
+            app:opensScreen="true" />
 
         <dev.skymux.screens.RowView
             android:id="@+id/mobile_row"
@@ -38,7 +39,8 @@
             android:id="@+id/mobile_limit_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/mobile_limit" />
+            android:title="@string/mobile_limit"
+            app:opensScreen="true" />
     </LinearLayout>
 
     <LinearLayout
@@ -51,7 +53,7 @@
         android:paddingStart="16dp"
         android:paddingTop="16dp"
         android:paddingEnd="16dp"
-        android:paddingBottom="4dp"
+        android:paddingBottom="8dp"
         android:visibility="gone">
 
         <TextView
@@ -63,9 +65,7 @@
 
         <Button
             android:id="@+id/notifications_allow"
-            style="@style/Button.Text"
-            android:layout_width="wrap_content"
-            android:layout_marginStart="-20dp"
+            style="@style/Button.Text.Inline"
             android:text="@string/notifications_allow" />
     </LinearLayout>
 
@@ -105,55 +105,65 @@
         </dev.skymux.screens.RowView>
     </LinearLayout>
 
-    <Button
-        android:id="@+id/advanced_toggle"
-        style="@style/Button.Text"
-        android:layout_width="wrap_content"
-        android:layout_marginTop="8dp"
-        android:layout_marginStart="-4dp" />
-
-    <LinearLayout 
-        android:id="@+id/advanced"
-        style="@style/Card">
+    <LinearLayout
+        style="@style/Card"
+        android:layout_marginTop="16dp">
 
         <dev.skymux.screens.RowView
-            android:id="@+id/direct_row"
+            android:id="@+id/advanced_toggle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/direct_sites" />
+            android:title="@string/advanced"
+            app:expands="true" />
 
-        <dev.skymux.screens.RowView
-            android:id="@+id/always_row"
+        <LinearLayout
+            android:id="@+id/advanced"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:title="@string/always_boost"
-            android:summary="@string/always_boost_summary"
-            app:info="@string/always_boost_text">
+            android:divider="@drawable/divider"
+            android:orientation="vertical"
+            android:showDividers="middle">
 
-            <Switch
-                android:id="@+id/always_switch"
-                style="@style/SwitchSmall"
-                android:contentDescription="@string/always_boost"
-                android:saveEnabled="false"
-                android:textOff="@string/turn_off"
-                android:textOn="@string/turn_on" />
-        </dev.skymux.screens.RowView>
+            <dev.skymux.screens.RowView
+                android:id="@+id/direct_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/direct_sites"
+                app:opensScreen="true" />
 
-        <dev.skymux.screens.RowView
-            android:id="@+id/names_row"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:title="@string/fast_names"
-            app:info="@string/fast_names_text">
+            <dev.skymux.screens.RowView
+                android:id="@+id/always_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/always_boost"
+                android:summary="@string/always_boost_summary"
+                app:info="@string/always_boost_text">
 
-            <Switch
-                android:id="@+id/names_switch"
-                style="@style/SwitchSmall"
-                android:contentDescription="@string/fast_names"
-                android:saveEnabled="false"
-                android:textOff="@string/turn_off"
-                android:textOn="@string/turn_on" />
-        </dev.skymux.screens.RowView>
+                <Switch
+                    android:id="@+id/always_switch"
+                    style="@style/SwitchSmall"
+                    android:contentDescription="@string/always_boost"
+                    android:saveEnabled="false"
+                    android:textOff="@string/turn_off"
+                    android:textOn="@string/turn_on" />
+            </dev.skymux.screens.RowView>
+
+            <dev.skymux.screens.RowView
+                android:id="@+id/names_row"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/fast_names"
+                app:info="@string/fast_names_text">
+
+                <Switch
+                    android:id="@+id/names_switch"
+                    style="@style/SwitchSmall"
+                    android:contentDescription="@string/fast_names"
+                    android:saveEnabled="false"
+                    android:textOff="@string/turn_off"
+                    android:textOn="@string/turn_on" />
+            </dev.skymux.screens.RowView>
+        </LinearLayout>
     </LinearLayout>
 
     <Button

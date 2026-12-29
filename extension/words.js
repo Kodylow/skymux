@@ -14,11 +14,11 @@
   const NOT_THE_STORY =
     "nav,aside,footer,form,button,dialog,menu,noscript,script,style,template,textarea,svg,[hidden],[aria-hidden=true],[role=navigation],[role=dialog]";
   const LOOK = `main { display: block; box-sizing: border-box; height: 100%; overflow: auto; padding: 16px;
-      background: #fff; color: #0f1b2d; font: 17px/1.55 system-ui, sans-serif; overflow-wrap: anywhere; }
-    main > * { max-width: 40rem; margin: 0 auto 1em; }
-    h1 { font-size: 1.6em; line-height: 1.2; }
-    h2, h3 { font-size: 1.15em; line-height: 1.3; }
-    @media (prefers-color-scheme: dark) { main { background: #090d16; color: #f8fafc; } }`;
+      background: #faf6eb; color: #102742; font: 16px/24px system-ui, sans-serif; overflow-wrap: anywhere; }
+    main > * { max-width: 40rem; margin: 0 auto 16px; }
+    h1 { font-size: 28px; line-height: 32px; }
+    h2, h3 { font-size: 20px; line-height: 24px; }
+    @media (prefers-color-scheme: dark) { main { background: #102742; color: #faf6eb; } }`;
   const READING_SPEED = 20; // Characters a second, about 240 words a minute.
   const KEEP_LINE_MS = 3000; // Pictures and late styles push text around for this long after the swap.
   const started = performance.now();

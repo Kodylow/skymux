@@ -35,11 +35,11 @@
             android:id="@+id/step_bar"
             style="@android:style/Widget.Material.ProgressBar.Horizontal"
             android:layout_width="match_parent"
-            android:layout_height="10dp"
+            android:layout_height="8dp"
             android:layout_marginTop="16dp"
             android:importantForAccessibility="no"
             android:progressDrawable="@drawable/bar"
-            android:progressTint="@color/sky_accent" />
+            android:progressTint="@color/sky_live" />
 
         <Button
             android:id="@+id/open_wifi"
@@ -119,6 +119,6 @@
     <Button
         android:id="@+id/run"
         style="@style/Button.Main"
-        android:layout_marginTop="16dp"
+        android:layout_marginTop="24dp"
         android:text="@string/phone_start" />
 </merge>

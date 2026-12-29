@@ -201,9 +201,9 @@
 
   // ---- Showing ----
 
-  const LABEL = `.label { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); padding: 8px 14px;
-      border-radius: 999px; background: #0f1b2d; color: #fff; font: 500 14px/1.4 system-ui, sans-serif;
-      box-shadow: 0 2px 12px #0005; white-space: nowrap; pointer-events: none; }
+  const LABEL = `.label { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 8px 16px;
+      border-radius: 99px; background: #102742; color: #faf6eb; font: 400 14px/20px system-ui, sans-serif;
+      box-shadow: 0 8px 24px rgb(16 39 66 / .16); white-space: nowrap; pointer-events: none; }
     iframe { position: fixed; inset: 0; width: 100vw; height: 100vh; border: 0; background: Canvas; }`;
 
   function age(at) {

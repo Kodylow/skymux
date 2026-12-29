@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- One screen, one section at a time: see BoostActivity.Section. -->
-<merge xmlns:android="http://schemas.android.com/apk/res/android">
+<merge xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
 
     <include
         layout="@layout/message"
@@ -34,31 +35,30 @@
             android:layout_marginTop="12dp"
             android:text="@string/buy_monthly" />
 
-        <Button
-            android:id="@+id/own_server"
-            style="@style/Button.Quiet"
-            android:layout_marginTop="12dp"
-            android:text="@string/use_own_server" />
+        <LinearLayout
+            style="@style/Card"
+            android:layout_marginTop="24dp">
 
-        <Button
-            android:id="@+id/choose_previous"
-            style="@style/Button.Quiet"
-            android:layout_marginTop="12dp"
-            android:visibility="gone" />
+            <dev.skymux.screens.RowView
+                android:id="@+id/have_code"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/have_pass_code"
+                app:opensScreen="true" />
 
-        <Button
-            android:id="@+id/have_code"
-            style="@style/Button.Text"
-            android:layout_marginTop="8dp"
-            android:text="@string/have_pass_code" />
+            <dev.skymux.screens.RowView
+                android:id="@+id/own_server"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/use_own_server"
+                app:opensScreen="true" />
 
-        <TextView
-            android:id="@+id/pass_terms"
-            style="@style/Text.Small"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="@string/pass_terms" />
+            <dev.skymux.screens.RowView
+                android:id="@+id/choose_previous"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:opensScreen="true" />
+        </LinearLayout>
     </LinearLayout>
 
     <LinearLayout
@@ -235,7 +235,7 @@
         <Button
             android:id="@+id/copy_pending"
             style="@style/Button.Text"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="8dp"
             android:text="@string/copy" />
 
         <Button
@@ -302,7 +302,7 @@
             <Button
                 android:id="@+id/copy_ready"
                 style="@style/Button.Text"
-                android:layout_marginTop="4dp"
+                android:layout_marginTop="8dp"
                 android:text="@string/copy" />
 
             <TextView
@@ -312,17 +312,23 @@
                 android:text="@string/keep_pass_code" />
         </LinearLayout>
 
-        <Button
-            android:id="@+id/ready_previous"
-            style="@style/Button.Quiet"
-            android:layout_marginTop="24dp"
-            android:visibility="gone" />
+        <LinearLayout
+            style="@style/Card"
+            android:layout_marginTop="16dp">
 
-        <Button
-            android:id="@+id/use_different"
-            style="@style/Button.Quiet"
-            android:layout_marginTop="12dp"
-            android:text="@string/use_different" />
+            <dev.skymux.screens.RowView
+                android:id="@+id/ready_previous"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:opensScreen="true" />
+
+            <dev.skymux.screens.RowView
+                android:id="@+id/use_different"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:title="@string/use_different"
+                app:opensScreen="true" />
+        </LinearLayout>
 
         <Button
             android:id="@+id/remove_boost"

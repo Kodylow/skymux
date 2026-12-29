@@ -28,11 +28,11 @@
             android:id="@+id/step_bar"
             style="@android:style/Widget.Material.ProgressBar.Horizontal"
             android:layout_width="match_parent"
-            android:layout_height="10dp"
+            android:layout_height="8dp"
             android:layout_marginTop="16dp"
             android:importantForAccessibility="no"
             android:progressDrawable="@drawable/bar"
-            android:progressTint="@color/sky_accent" />
+            android:progressTint="@color/sky_live" />
     </LinearLayout>
 
     <LinearLayout

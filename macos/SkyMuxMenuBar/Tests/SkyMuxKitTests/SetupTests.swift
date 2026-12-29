@@ -161,7 +161,7 @@ final class SetupTests: XCTestCase {
         ]
         for state in states {
             XCTAssertFalse(state.title.isEmpty)
-            XCTAssertFalse((state.title + state.sentence).contains("Wi-Fi"), "needs U+2011: \(state)")
+            XCTAssertFalse(state.spoken.contains("Wi-Fi"), "needs U+2011: \(state)")
         }
     }
 }

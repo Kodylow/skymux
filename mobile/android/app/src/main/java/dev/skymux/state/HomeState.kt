@@ -15,6 +15,8 @@ internal enum class HomeState(
     val secondAction: Int = 0,
     val icon: Int = 0,
     val failed: Boolean = false,
+    /** SkyMux carries the phone's traffic right now. The switch has its color only then. */
+    val isLive: Boolean = false,
 ) {
     PERMISSION(
         R.string.state_permission, R.string.state_permission_text,
@@ -54,15 +56,24 @@ internal enum class HomeState(
     ),
     SLOW(
         R.string.state_slow, R.string.state_slow_text,
-        action = R.string.state_slow_action, icon = R.drawable.ic_wifi_alert,
+        action = R.string.state_slow_action, icon = R.drawable.ic_wifi_alert, isLive = true,
     ),
-    ON(R.string.state_on),
-    BOOST(R.string.state_boost),
+    ON(R.string.state_on, isLive = true),
+    BOOST(R.string.state_boost, icon = R.drawable.ic_bolt, isLive = true),
 
     /** The Boost server can't be reached, so the engine connects apps directly until it can. */
     WITHOUT_BOOST(
-        R.string.state_without_boost, R.string.state_without_boost_text, icon = R.drawable.ic_wifi_alert,
+        R.string.state_without_boost, R.string.state_without_boost_text,
+        icon = R.drawable.ic_wifi_alert, isLive = true,
     ),
+    ;
+
+    val iconColor: Int
+        get() = when {
+            failed -> R.color.sky_danger
+            this == BOOST -> R.color.sky_live
+            else -> R.color.sky_caution
+        }
 }
 
 internal enum class Internet {

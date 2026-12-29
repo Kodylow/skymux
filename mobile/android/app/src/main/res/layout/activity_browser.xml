@@ -49,10 +49,10 @@
         android:id="@+id/progress"
         style="@android:style/Widget.Material.ProgressBar.Horizontal"
         android:layout_width="match_parent"
-        android:layout_height="2dp"
+        android:layout_height="4dp"
         android:importantForAccessibility="no"
         android:progressDrawable="@drawable/bar"
-        android:progressTint="@color/sky_accent"
+        android:progressTint="@color/sky_live"
         android:visibility="invisible" />
 
     <FrameLayout

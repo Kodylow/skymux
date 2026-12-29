@@ -124,24 +124,31 @@ public enum SkyMuxHomeState: Equatable {
         }
     }
 
-    public var sentence: String {
+    /// Nothing where the title says it all.
+    public var sentence: String? {
         switch self {
+        case .off, .connecting, .on, .boost: return nil
         case .needsPermission: return "Your iPhone needs your OK first."
-        case .off: return "Turn on for steadier Wi\u{2011}Fi."
         case .signIn: return "Open the airline's page, then come back."
         case .noInternet: return "SkyMux will continue when Wi\u{2011}Fi is back."
         case .failed(let issue): return issue.sentence
-        case .connecting: return "This can take a few seconds."
         case .reconnecting: return "The connection dropped. No need to do anything."
         case .slow: return "Boost may help."
-        case .on: return "Working on this Wi\u{2011}Fi."
-        case .boost: return "Using several connections at once."
         case .boostAway: return "Boost can't be reached. It will come back by itself."
         }
     }
 
-    public var isWaiting: Bool {
-        self == .connecting || self == .reconnecting
+    /// SkyMux carries the phone's traffic right now. The switch has its color only then.
+    public var isLive: Bool {
+        switch self {
+        case .on, .boost, .slow, .boostAway: return true
+        case .needsPermission, .off, .signIn, .noInternet, .failed, .connecting, .reconnecting: return false
+        }
+    }
+
+    /// What VoiceOver says when the state changes.
+    public var spoken: String {
+        [title, sentence].compactMap { $0 }.joined(separator: ". ")
     }
 }
 

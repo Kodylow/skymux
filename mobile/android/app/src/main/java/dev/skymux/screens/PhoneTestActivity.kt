@@ -88,9 +88,7 @@ class PhoneTestActivity : Page() {
                     else -> R.string.phone_start
                 },
             )
-            val quiet = step != null || text != null
-            setBackgroundResource(if (quiet) R.drawable.button_quiet else R.drawable.button_main)
-            setTextColor(getColor(if (quiet) R.color.sky_ink else R.color.sky_on_accent))
+            setMain(step == null && text == null)
             setOnClickListener {
                 when {
                     step != null -> PhoneTest.stop()

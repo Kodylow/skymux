@@ -90,17 +90,12 @@ struct SkyMuxFixSheet: View {
     }
 
     private func numbers(_ found: SkyMuxCheckup) -> some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 12) {
-                number("Delay to the router", found.wifiMs, "%.0f ms")
-                number("Delay to the internet", found.internetMs, "%.0f ms")
-                number("Delay when busy", found.busyMs, "%.0f ms")
-                number("Download", found.downloadMbps, "%.1f Mbps")
-                number("Upload", found.uploadMbps, "%.1f Mbps")
-            }
-            .padding(.top, 12)
-        } label: {
-            Text("Numbers").foregroundColor(SkyColor.ink)
+        SkyMuxFold(title: "Numbers") {
+            number("Delay to the router", found.wifiMs, "%.0f ms")
+            number("Delay to the internet", found.internetMs, "%.0f ms")
+            number("Delay when busy", found.busyMs, "%.0f ms")
+            number("Download", found.downloadMbps, "%.1f Mbps")
+            number("Upload", found.uploadMbps, "%.1f Mbps")
         }
         .modifier(SkyMuxCard())
     }
@@ -136,7 +131,7 @@ struct SkyMuxFixSheet: View {
 
     private func heading(_ text: String) -> some View {
         sentence(text)
-            .font(.body.weight(.semibold))
+            .font(.title3.weight(.semibold))
             .accessibilityAddTraits(.isHeader)
     }
 

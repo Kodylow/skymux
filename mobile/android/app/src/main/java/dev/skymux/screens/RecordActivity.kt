@@ -73,9 +73,7 @@ class RecordActivity : Page() {
                     else -> R.string.record_start
                 },
             )
-            val quiet = recording || finished != null
-            setBackgroundResource(if (quiet) R.drawable.button_quiet else R.drawable.button_main)
-            setTextColor(getColor(if (quiet) R.color.sky_ink else R.color.sky_on_accent))
+            setMain(!recording && finished == null)
             setOnClickListener {
                 if (recording) WifiRecorder.stop() else WifiRecorder.start(this@RecordActivity)
             }

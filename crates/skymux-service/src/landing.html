@@ -10,53 +10,50 @@
 /* Each page carries a copy of this, so it needs one request on slow Wi-Fi. */
 @font-face{font-family:Archivo;font-weight:100 900;font-display:swap;src:url("/archivo.woff2") format("woff2")}
 :root{color-scheme:light dark;-webkit-tap-highlight-color:transparent;--bg:#faf6eb;--soft:#f0e8d6;--field:#fffdf7;--ink:#102742;--muted:#3d4e66;--edge:#647187;--main:#ef5429;--on-main:#08192c}
-@media(prefers-color-scheme:dark){:root{--bg:#102742;--soft:#1b3a5f;--field:#102742;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8499b3}}
+@media(prefers-color-scheme:dark){:root{--bg:#102742;--soft:#24496f;--field:#183655;--ink:#faf6eb;--muted:#c9d8e6;--edge:#8fa4be}}
 *{box-sizing:border-box}[hidden]{display:none!important}
 body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.5 Archivo,system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
 a{color:inherit;text-underline-offset:.2em}:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
-h1,h2,h3,p,ul,ol{margin:0}h1{font-size:clamp(2.25rem,5vw,3.75rem);line-height:1.05;font-weight:800;letter-spacing:-.035em;text-wrap:balance}
-h2{font-size:1.5rem;line-height:1.25;font-weight:750;letter-spacing:-.02em}
+h1,h2,h3,p,ul,ol{margin:0}h1{font-size:clamp(min(2.5rem,12vw),5vw,3.75rem);line-height:1.1;font-weight:800;letter-spacing:-.035em;text-wrap:balance}
+h2{font-size:1.75rem;line-height:2rem;font-weight:800;letter-spacing:-.02em}
 .muted{color:var(--muted)}
-.wrap{max-width:1120px;margin:0 auto;padding:0 24px 64px}
-header,nav{display:flex;align-items:center}header{flex-wrap:wrap;justify-content:space-between;min-height:72px}nav a,.brand{display:flex;align-items:center;min-height:44px;text-decoration:none;font-weight:650}
-.brand{gap:10px;font-size:1.5rem;font-weight:800;letter-spacing:-.04em}svg{width:24px;height:24px;fill:currentColor;flex:none}nav svg{margin-left:26px}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:52px;padding:8px 24px;border:0;border-radius:10px;font:inherit;font-weight:700;text-align:center;text-decoration:none;cursor:pointer;background:var(--soft);color:var(--ink);transition:transform .16s cubic-bezier(.23,1,.32,1)}
+.wrap{max-width:1120px;margin:0 auto;padding:0 24px 48px}
+header,nav{display:flex;align-items:center}header{flex-wrap:wrap;justify-content:space-between;min-height:64px}nav a,.brand{display:flex;align-items:center;min-height:44px;text-decoration:none;font-weight:600}
+.brand{gap:8px;font-size:1.25rem;font-weight:800;letter-spacing:-.04em}svg{width:24px;height:24px;fill:currentColor;flex:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:56px;padding:8px 24px;border:0;border-radius:12px;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer;background:var(--soft);color:var(--ink);transition:transform .16s cubic-bezier(.23,1,.32,1)}
 .btn.main{background:var(--main);color:var(--on-main)}
 :is(a,button,summary):active{opacity:.6}.btn:active{opacity:1;transform:scale(.97)}
-@media(hover:hover){:is(nav a,.btn,summary):hover{text-decoration:underline}}@media(prefers-reduced-motion:reduce){.btn:active{opacity:.8;transform:none}}
-summary{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:48px;font-weight:650;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";font-size:1.5rem;font-weight:400}details[open]>summary::after{content:"\2212"}details>p{color:var(--muted);padding-bottom:16px}
-.qa{margin-top:64px}.qa h2{margin-bottom:8px}
-footer{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:48px}footer a{display:flex;align-items:center;min-height:44px}
-.hero{display:grid;grid-template-columns:5fr 6fr;gap:56px;align-items:center;padding-top:8px}.hero img{display:block;width:100%;height:auto;border-radius:12px}
+@media(hover:hover){:is(nav a,.btn):hover{text-decoration:underline}}@media(prefers-reduced-motion:reduce){.btn:active{opacity:.8;transform:none}}
+summary{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:56px;font-weight:600;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}summary::after{content:"+";font-size:1.25rem;font-weight:400}details[open]>summary::after{content:"\2212"}details>p{color:var(--muted);padding-bottom:16px}
+.qa{margin-top:48px}.qa h2{margin-bottom:8px}
+footer{display:flex;flex-wrap:wrap;gap:0 24px;margin-top:32px}footer a{display:flex;align-items:center;min-height:44px}
+.hero{display:grid;grid-template-columns:5fr 6fr;gap:48px;align-items:center;padding-top:8px}.hero img{display:block;width:100%;height:auto;border-radius:16px}
 .lead{font-size:1.25rem;margin:16px 0 32px}
-.boost{display:flex;align-items:center;justify-content:space-between;gap:32px;margin-top:64px;padding:32px;background:var(--soft);border-radius:12px}.boost p{margin-top:8px}.boost .btn{flex:none;background:var(--field)}
-#download{display:grid;gap:12px}.get{position:relative;display:flex;gap:4px}.get .btn{flex:1;padding:8px 12px}
-.info{width:44px;border:0;background:none;color:var(--muted);cursor:help;padding:0 10px}
-.tip{position:absolute;right:0;bottom:calc(100% + 4px);padding:8px 12px;border-radius:8px;background:var(--ink);color:var(--bg);font-size:.875rem;visibility:hidden;z-index:1}.info:hover+.tip,.info:focus+.tip{visibility:visible}
-#terms{margin:12px 0}#read{margin-top:24px}#read label{font-weight:650}#read div{display:flex;gap:8px;margin:8px 0}#read input{flex:1;min-width:0;padding:8px 14px;border:1px solid var(--edge);border-radius:10px;background:var(--field);color:var(--ink);font:inherit}#steps{position:relative}
+.boost{display:flex;align-items:center;justify-content:space-between;gap:32px;margin-top:48px;padding:32px;background:var(--soft);border-radius:16px}.boost p{margin-top:8px}.boost .btn{flex:none;background:var(--field)}
+#download{display:grid;gap:12px}#terms{margin:16px 0 8px}#read{margin-top:24px}#read label{font-weight:600}#read div{display:flex;gap:8px;margin:8px 0}#read input{flex:1;min-width:0;padding:8px 16px;border:1px solid var(--edge);border-radius:12px;background:var(--field);color:var(--ink);font:inherit}::placeholder{color:var(--muted);opacity:1}#steps{position:relative}
 /* Over the page, so opening the steps moves nothing. */
-#panel{position:absolute;z-index:2;top:100%;left:0;right:0;display:grid;gap:16px;padding:16px;background:var(--field);border:1px solid var(--edge);border-radius:10px}
-#steps h3{font-size:1rem}#steps ol{margin:4px 0 0;padding-left:20px;color:var(--muted)}#steps li+li{margin-top:4px}
+#panel{position:absolute;z-index:2;top:100%;left:0;right:0;display:grid;gap:16px;padding:16px;background:var(--field);border-radius:16px;box-shadow:0 8px 24px rgb(16 39 66/.16)}
+#steps h3{font-size:1rem;font-weight:600}#steps ol{margin:4px 0 0;padding-left:24px;color:var(--muted)}#steps li+li{margin-top:4px}
 /* Over the poster, where every step fits on a laptop screen. */
 @keyframes in{from{opacity:0;transform:scale(.97)}}@media(prefers-reduced-motion:no-preference){#panel{animation:in .2s cubic-bezier(.23,1,.32,1);transform-origin:0 0}}
-@media(min-width:768px){#panel{transform-origin:0 100%;top:auto;bottom:0;left:calc(100% + 72px);right:auto;width:100%}}
-@media(max-width:767px){.hero{grid-template-columns:1fr;gap:24px}.hero img{order:-1;aspect-ratio:2;object-fit:cover;object-position:50% 19%}.lead{margin-bottom:24px}.qa,.boost{margin-top:40px}.boost{display:block;padding:24px}.boost .btn{width:100%;margin-top:24px}}
+@media(min-width:768px){#panel{transform-origin:0 100%;top:auto;bottom:0;left:calc(100% + 64px);right:auto;width:100%}}
+@media(max-width:767px){.hero{grid-template-columns:minmax(0,1fr);gap:24px}.hero img{order:-1;aspect-ratio:2;object-fit:cover;object-position:50% 19%}.lead{margin-bottom:24px}.qa,.boost{margin-top:32px}.boost{display:block;padding:24px}.boost .btn{width:100%;margin-top:24px}}
 </style>
 </head>
 <body ontouchstart="">
 <div class="wrap">
 <header><a class="brand" href="/"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M1 5L31 3L17 30L15 17L5 19L11 14Z"/></svg>SkyMux</a>
-<nav aria-label="Main"><a href="/pricing">Pricing</a><a href="https://github.com/Kodylow/skymux" aria-label="GitHub"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .297c-6.63 0-12 5.373-12 12 0 5.303 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577 0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07 3.633 17.7 3.633 17.7c-1.087-.744.084-.729.084-.729 1.205.084 1.838 1.236 1.838 1.236 1.07 1.835 2.809 1.305 3.495.998.108-.776.417-1.305.76-1.605-2.665-.3-5.466-1.332-5.466-5.93 0-1.31.465-2.38 1.235-3.22-.135-.303-.54-1.523.105-3.176 0 0 1.005-.322 3.3 1.23.96-.267 1.98-.399 3-.405 1.02.006 2.04.138 3 .405 2.28-1.552 3.285-1.23 3.285-1.23.645 1.653.24 2.873.12 3.176.765.84 1.23 1.91 1.23 3.22 0 4.61-2.805 5.625-5.475 5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57C20.565 22.092 24 17.592 24 12.297c0-6.627-5.373-12-12-12"/></svg></a></nav></header>
+<nav aria-label="Main"><a href="/pricing">Pricing</a></nav></header>
 <main>
 <div class="hero">
 <div>
 <h1>Spend less of your flight waiting for Wi‑Fi</h1>
 <p class="lead muted">When a connection is slow to open, SkyMux starts another one for you. Install it before you fly.</p>
 <div id="download">
-<div class="get"><a class="btn main" id="android" href="/download/skymux-android.apk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.52 15.34c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1m-11.05 0c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1m11.41-6.02l2-3.46a.42.42 0 00-.15-.57.42.42 0 00-.57.15l-2.02 3.5C15.59 8.24 13.85 7.85 12 7.85s-3.59.39-5.14 1.1L4.84 5.45a.42.42 0 00-.57-.15.42.42 0 00-.15.57l2 3.46C2.69 11.19.34 14.66 0 18.76h24c-.34-4.1-2.69-7.57-6.12-9.44"/></svg>Download free for Android</a><button class="info" type="button" aria-label="Android requirements" aria-describedby="android-needs"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="i" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20m0 2a8 8 0 1 1 0 16 8 8 0 0 1 0-16m-1 7v6h2v-6zm0-4v2h2V7z"/></svg></button><span class="tip" role="tooltip" id="android-needs">Android 10 or newer</span></div>
-<div class="get"><a class="btn" id="mac" href="/download/skymux-macos-arm64.zip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for Mac</a><button class="info" type="button" aria-label="Mac requirements" aria-describedby="mac-needs"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="#i"/></svg></button><span class="tip" role="tooltip" id="mac-needs">macOS 13 or newer, Apple silicon</span></div>
+<a class="btn main" id="android" href="/download/skymux-android.apk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.52 15.34c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1m-11.05 0c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1m11.41-6.02l2-3.46a.42.42 0 00-.15-.57.42.42 0 00-.57.15l-2.02 3.5C15.59 8.24 13.85 7.85 12 7.85s-3.59.39-5.14 1.1L4.84 5.45a.42.42 0 00-.57-.15.42.42 0 00-.15.57l2 3.46C2.69 11.19.34 14.66 0 18.76h24c-.34-4.1-2.69-7.57-6.12-9.44"/></svg>Download free for Android</a>
+<a class="btn" id="mac" href="/download/skymux-macos-arm64.zip"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for Mac</a>
 </div>
-<p id="terms">Free, with no account or email.</p>
+<p id="terms">Free, with no account or email. Needs Android 10 or newer, or a Mac with Apple silicon and macOS 13 or newer.</p>
 <details id="steps"><summary>How to install</summary>
 <div id="panel">
 <div id="android-steps"><h3>Android</h3><ol><li>Open the downloaded file.</li><li>Android warns about apps from outside Google Play. Allow your browser to install this one, then tap Install.</li><li>Open SkyMux, turn it on and allow the VPN request.</li></ol></div>
@@ -87,7 +84,7 @@ const only = id => { $('android-steps').hidden = id !== 'android'; $('mac-steps'
 if (mac) {
   $('mac').classList.add('main');
   $('android').classList.remove('main');
-  $('download').prepend($('mac').parentNode);
+  $('download').prepend($('mac'));
 }
 if (mac || /Android/.test(ua)) only(mac ? 'mac' : 'android');
 // The steps open next to the button while the file downloads.

@@ -6,7 +6,6 @@ struct SkyMuxPackSheet: View {
     @ObservedObject var model: SkyMuxCompanionViewModel
     let onClose: () -> Void
     @State private var isConfirmingRemoval = false
-    @State private var isChoosing = false
 
     private var list: SkyMuxPackList? { model.packList }
 
@@ -49,19 +48,15 @@ struct SkyMuxPackSheet: View {
                 \.isOn
             )
             if list.choices.isOn {
-                DisclosureGroup("Choose what to pack", isExpanded: $isChoosing) {
-                    VStack(alignment: .leading, spacing: 16) {
-                        toggle("Stories your pages link to", "Up to 12 from each page", \.links)
-                        toggle(
-                            "Sites you open often",
-                            "SkyMux counts your Express visits, only on this iPhone.",
-                            \.sites
-                        )
-                        toggle("Use mobile data", nil, \.mobileData)
-                    }
-                    .padding(.top, 12)
+                SkyMuxFold(title: "Choose what to pack") {
+                    toggle("Stories your pages link to", "Up to 12 from each page", \.links)
+                    toggle(
+                        "Sites you open often",
+                        "SkyMux counts your Express visits, only on this iPhone.",
+                        \.sites
+                    )
+                    toggle("Use mobile data", nil, \.mobileData)
                 }
-                .foregroundColor(SkyColor.ink)
                 state(list)
                     .font(.subheadline)
                     .foregroundColor(SkyColor.inkMuted)
@@ -107,7 +102,7 @@ struct SkyMuxPackSheet: View {
 
     private func later(_ pages: [SkyMuxLaterPage]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("To load later").accessibilityAddTraits(.isHeader)
+            Text("To load later").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
             ForEach(pages) { page in
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
@@ -127,7 +122,7 @@ struct SkyMuxPackSheet: View {
     private var packedPages: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Packed for you").accessibilityAddTraits(.isHeader)
+                Text("Packed for you").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text("\(packed.count == 1 ? "1 page" : "\(packed.count) pages"), \(size(packed.map(\.bytes).reduce(0, +)))")
                     .font(.subheadline)
                     .foregroundColor(SkyColor.inkMuted)
