@@ -149,7 +149,7 @@ fn run_case(case: Case, with_fix: bool) -> Result<Run> {
         let head_start = if case.servers.app_down { 12 } else { 4 };
         tokio::time::sleep(Duration::from_secs(head_start)).await;
         let mut exam = exam(&case.servers, roots);
-        exam.device.radio = case.radio;
+        exam.device.radio = case.radio.clone();
         let evidence = examine(&exam, |_| {}).await;
         if !with_fix {
             return (evidence, None);

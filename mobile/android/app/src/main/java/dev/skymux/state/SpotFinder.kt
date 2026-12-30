@@ -105,7 +105,9 @@ internal class SpotPhysics {
             val next = if (prev == null) rawDbm else prev * (1.0 - EMA_ALPHA) + rawDbm * EMA_ALPHA
             emaDbm = next
             if (startDbm == null) startDbm = next
-            recordSector(headingDeg, next)
+            // Record unlagged RSSI per angular sector (sectors already average samples), avoiding
+            // EMA phase lag during a 360-degree body-shield spin.
+            recordSector(headingDeg, rawDbm)
             next
         } else {
             emaDbm
