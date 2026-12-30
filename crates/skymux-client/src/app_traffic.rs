@@ -6,9 +6,11 @@ use crate::direct_sites::DirectSites;
 use crate::nearer::{same_name, Nearer, Trial};
 use crate::pac::SIGN_IN_HOSTS;
 use crate::proxy::{HttpClient, OneRequest, PlainRequest, Route};
-use crate::race::{ask_directly, dial_sooner, Answer, Opened, Race, Won};
+use crate::race::{
+    ask_directly, dial_sooner, wait_early_relay, Answer, Dialing, EarlyOutcome, Opened, Race, Won,
+};
 use anyhow::{anyhow, Result};
-use skymux_core::{CallFlow, CarrierPool, MuxStream, StreamWatch};
+use skymux_core::{CallFlow, CarrierPool, MuxStream, StreamEvent, StreamWatch};
 use skymux_net::EgressPolicy;
 use skymux_proto::calls::is_call_port;
 use std::collections::HashSet;
@@ -221,18 +223,18 @@ impl AppTraffic {
         } else {
             RELAY_WAIT
         };
-        let opened = async {
-            let stream = pool.open_timed(host, port, took).await?;
-            // The stream may be ahead of the relay's consent. Without that, go direct.
-            pool.connected().await;
-            anyhow::Ok(stream)
-        };
-        let opened = tokio::time::timeout(wait, opened).await;
-        self.relay_down
-            .store(!matches!(opened, Ok(Ok(_))), Ordering::Relaxed);
+        let deadline = tokio::time::Instant::now() + wait;
+        let opened = tokio::time::timeout_at(deadline, pool.open_timed(host, port, took)).await;
         match opened {
-            Ok(Ok(stream)) => Ok(AppConn::Relayed(stream)),
-            _ => Ok(AppConn::Direct(self.direct.dial(host, port).await?)),
+            Ok(Ok(stream)) if pool.is_connected().await => {
+                self.relay_down.store(false, Ordering::Relaxed);
+                Ok(AppConn::Relayed(stream))
+            }
+            Ok(Ok(stream)) => Ok(AppConn::EarlyRelay(stream, deadline, None)),
+            _ => {
+                self.relay_down.store(true, Ordering::Relaxed);
+                Ok(AppConn::Direct(self.direct.dial(host, port).await?))
+            }
         }
     }
 
@@ -275,8 +277,15 @@ impl AppTraffic {
                 }
                 conn = &mut relayed => match conn {
                     Ok(AppConn::Relayed(relay)) => {
-                        let race = Race { relay, direct: dialing };
+                        let race = Race {
+                            relay,
+                            direct: dialing,
+                            sent: 0,
+                        };
                         return Ok(AppConn::Racing(race, trial));
+                    }
+                    Ok(AppConn::EarlyRelay(relay, deadline, _)) => {
+                        return Ok(AppConn::EarlyRelay(relay, deadline, Some((dialing, trial))));
                     }
                     Ok(conn) => return Ok(conn),
                     Err(e) => return match dialing.await {
@@ -341,12 +350,16 @@ impl AppTraffic {
             self.note(&trial, false);
             let pool = self.relay.as_ref().ok_or_else(|| anyhow!("no relay"))?;
             let conn = self.dial_relay(pool, host, port).await;
-            let first = std::mem::take(&mut app.first);
             return match conn {
                 Ok(AppConn::Relayed(stream)) => {
+                    let first = std::mem::take(&mut app.first);
                     self.tunnel_relayed(app, first, stream, host, port).await
                 }
+                Ok(AppConn::EarlyRelay(stream, deadline, near)) => {
+                    Box::pin(self.tunnel_early_relay(app, stream, deadline, near, host, port)).await
+                }
                 Ok(AppConn::Direct(site)) => {
+                    let first = std::mem::take(&mut app.first);
                     let direct = self.direct.clone();
                     direct.tunnel(app, first, site, host, port).await
                 }
@@ -385,6 +398,92 @@ impl AppTraffic {
     fn note(&self, trial: &Trial, is_near: bool) {
         if let Some(nearer) = &self.nearer {
             nearer.note(trial, is_near);
+        }
+    }
+
+    /// Sends repeatable handshake bytes while the relay's opening handshake is still in flight, so
+    /// they travel in the tunnel upgrade request instead of waiting an extra round trip. Falls back
+    /// directly and replays the buffered bytes if the relay never lets this device in.
+    async fn tunnel_early_relay<S: AppStream>(
+        self: Arc<Self>,
+        mut app: Opened<S>,
+        stream: MuxStream,
+        deadline: tokio::time::Instant,
+        near: Option<(Dialing, Trial)>,
+        host: &str,
+        port: u16,
+    ) -> Result<()> {
+        let pool = self.relay.clone().ok_or_else(|| anyhow!("no relay"))?;
+        let (direct, mut trial) = match near {
+            Some((direct, trial)) => (Some(direct), Some(trial)),
+            None => (None, None),
+        };
+        let outcome = wait_early_relay(&pool, &mut app, stream, deadline, direct, || {
+            if let Some(t) = trial.take() {
+                self.note(&t, false);
+            }
+        })
+        .await?;
+        match outcome {
+            EarlyOutcome::Direct(site) => {
+                let trial = trial.ok_or_else(|| anyhow!("missing trial"))?;
+                self.tunnel_near(app, site, trial, host, port).await
+            }
+            EarlyOutcome::Connected(stream, sent, direct) => {
+                self.relay_down.store(false, Ordering::Relaxed);
+                if let (Some(direct), Some(trial)) = (direct, trial) {
+                    let race = Race {
+                        relay: stream,
+                        direct,
+                        sent,
+                    };
+                    return self.tunnel_race(app, race, trial, host, port).await;
+                }
+                let rest = app.first.split_off(sent);
+                self.tunnel_relayed(app, rest, stream, host, port).await
+            }
+            EarlyOutcome::Event(mut stream, sent, Some(StreamEvent::Data(data))) => {
+                self.relay_down.store(false, Ordering::Relaxed);
+                if let Some(trial) = trial {
+                    self.note(&trial, false);
+                }
+                if app.forward_reply(&data).await.is_err() {
+                    stream.send_rst();
+                    return Ok(());
+                }
+                let rest = app.first.split_off(sent);
+                self.tunnel_relayed(app, rest, stream, host, port).await
+            }
+            EarlyOutcome::Event(_, _, Some(StreamEvent::Fin)) => {
+                self.relay_down.store(false, Ordering::Relaxed);
+                let _ = app.close_reply().await;
+                Ok(())
+            }
+            EarlyOutcome::Event(_, _, Some(StreamEvent::Rst) | None) => {
+                self.relay_down.store(false, Ordering::Relaxed);
+                let (reader, writer) = app.into_halves();
+                S::reset(reader, writer);
+                if self.finds_on_board {
+                    self.check_if_on_board(host).await;
+                }
+                Ok(())
+            }
+            EarlyOutcome::Fallback => {
+                self.relay_down.store(true, Ordering::Relaxed);
+                let site = match self.direct.dial(host, port).await {
+                    Ok(site) => site,
+                    Err(e) => {
+                        let (reader, writer) = app.into_halves();
+                        S::reset(reader, writer);
+                        return Err(e);
+                    }
+                };
+                let first = std::mem::take(&mut app.first);
+                self.direct
+                    .clone()
+                    .tunnel(app, first, site, host, port)
+                    .await
+            }
         }
     }
 
@@ -454,6 +553,9 @@ impl AppTraffic {
 
 pub(crate) enum AppConn {
     Relayed(MuxStream),
+    /// Through a carrier whose opening handshake is still in flight, with its fallback deadline
+    /// and any in-flight direct dial for a nearby-site race.
+    EarlyRelay(MuxStream, tokio::time::Instant, Option<(Dialing, Trial)>),
     Direct(TcpStream),
     /// Directly, because that was quicker than the relay can be.
     Near(TcpStream, Trial),
@@ -492,6 +594,11 @@ impl Route for AppTraffic {
     ) -> Result<()> {
         match conn {
             AppConn::Relayed(stream) => self.tunnel_relayed(app, early, stream, host, port).await,
+            AppConn::EarlyRelay(stream, deadline, near) => {
+                let app = Opened::new(app, early);
+                self.tunnel_early_relay(app, stream, deadline, near, host, port)
+                    .await
+            }
             AppConn::Direct(site) => {
                 let direct = self.direct.clone();
                 direct.tunnel(app, early, site, host, port).await

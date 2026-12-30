@@ -292,5 +292,418 @@ async fn apps_that_use_the_proxy_stay_online_while_the_relay_restarts() {
         .expect("apps wait for a relay that is down");
 }
 
+/// A minimal TLS handshake record that is safe to repeat and recognizable in wire captures.
+const TLS_HELLO: &[u8] = b"\x16\x03\x01\x00\x14skymux-early-hello!!";
+
+#[tokio::test]
+async fn first_tls_hello_travels_in_the_tunnels_opening_request() {
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    drop(relay);
+    let config = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        ..RelayConfig::default()
+    };
+    tokio::spawn(run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp)));
+    // Wait until the relay is listening before starting the client pool.
+    for _ in 0..100 {
+        if TcpStream::connect(relay_addr).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Intercept the opening HTTP upgrade request and record its early tunnel bytes.
+    let tap = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tap_addr = tap.local_addr().unwrap();
+    let (early_tx, mut early_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = tap.accept().await {
+            let early_tx = early_tx.clone();
+            tokio::spawn(async move {
+                let mut upstream = TcpStream::connect(relay_addr).await.unwrap();
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    let Ok(n) = client.read(&mut buf).await else {
+                        return;
+                    };
+                    if n == 0 {
+                        return;
+                    }
+                    head.extend_from_slice(&buf[..n]);
+                }
+                if let Some(parsed) = skymux_net::Head::parse(&head) {
+                    if let Some(auth) = parsed.header("authorization") {
+                        if let Some((_, early)) =
+                            skymux_proto::api::parse_tunnel_authorization(auth)
+                        {
+                            let _ = early_tx.send(early);
+                        }
+                    }
+                }
+                if upstream.write_all(&head).await.is_err() {
+                    return;
+                }
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+
+    // Origin that echoes a marker once it receives the TLS hello.
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = origin.accept().await {
+            tokio::spawn(async move {
+                let mut got = vec![0u8; TLS_HELLO.len()];
+                if sock.read_exact(&mut got).await.is_ok() && got == TLS_HELLO {
+                    let _ = sock.write_all(b"server-hello").await;
+                }
+            });
+        }
+    });
+
+    // Start the pool with 1 carrier and immediately open a CONNECT tunnel with falls_back = true.
+    let pool = CarrierPool::start_ws(PoolConfig {
+        relay_addr: format!("ws://{tap_addr}/mux"),
+        server_name: "localhost".into(),
+        num_carriers: 1,
+        optimistic_open: true,
+        priority_scheduling: true,
+        blackhole_watchdog: true,
+        auth_token: Some(TOKEN.into()),
+        allow_insecure_ws: true,
+        relay_spki_pin_sha256: None,
+        relay_ports: Vec::new(),
+        sister_of: None,
+        relay_addr_file: None,
+    })
+    .unwrap();
+    let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+    let traffic = Arc::new(AppTraffic::new(Some(pool), direct).relay_any_port());
+
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = TcpStream::connect(proxy.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (proxy_side, _) = proxy.accept().await.unwrap();
+    tokio::spawn(handle_http(proxy_side, traffic, LocalPages::default()));
+
+    // Pipeline TLS_HELLO right after CONNECT so loopback's 1 ms opening-patience timer never
+    // races the test task's read->write turnaround; without EarlyRelay, dial() still blocks on
+    // pool.connected() before forwarding TLS_HELLO, so TLS_HELLO never enters the upgrade header.
+    let mut first_flight =
+        format!("CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n").into_bytes();
+    first_flight.extend_from_slice(TLS_HELLO);
+    app.write_all(&first_flight).await.unwrap();
+    let mut established = [0u8; 39];
+    tokio::time::timeout(Duration::from_secs(5), app.read_exact(&mut established))
+        .await
+        .expect("CONNECT response timed out")
+        .unwrap();
+    assert!(
+        established.starts_with(b"HTTP/1.1 200"),
+        "{}",
+        String::from_utf8_lossy(&established)
+    );
+
+    let mut reply = [0u8; 12];
+    tokio::time::timeout(Duration::from_secs(5), app.read_exact(&mut reply))
+        .await
+        .expect("server reply timed out")
+        .unwrap();
+    assert_eq!(&reply, b"server-hello");
+
+    let early = tokio::time::timeout(Duration::from_secs(5), early_rx.recv())
+        .await
+        .expect("opening request not seen")
+        .unwrap();
+    assert!(
+        early.windows(TLS_HELLO.len()).any(|w| w == TLS_HELLO),
+        "TLS ClientHello did not travel in the tunnel's opening request ({} early bytes)",
+        early.len()
+    );
+}
+
+#[tokio::test]
+async fn tls_hello_replays_directly_when_the_relay_rejects_or_restarts() {
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = origin.accept().await {
+            tokio::spawn(async move {
+                let mut got = vec![0u8; TLS_HELLO.len()];
+                if sock.read_exact(&mut got).await.is_ok() && got == TLS_HELLO {
+                    let _ = sock.write_all(b"direct-hello").await;
+                }
+            });
+        }
+    });
+
+    // Case 1: relay rejects the token (401 with Skymux-Early confirmation).
+    let rejector = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rejector_addr = rejector.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut tunnel, _)) = rejector.accept().await {
+            let _ = tunnel.read(&mut [0; 8192]).await;
+            let answer =
+                b"HTTP/1.1 401 Unauthorized\r\nSkymux-Early: 1\r\nContent-Length: 0\r\n\r\n";
+            let _ = tunnel.write_all(answer).await;
+        }
+    });
+
+    // Case 2: reverse proxy returns 502 while the relay restarts.
+    let restarter = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let restarter_addr = restarter.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut tunnel, _)) = restarter.accept().await {
+            let _ = tunnel.read(&mut [0; 8192]).await;
+            let answer = b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+            let _ = tunnel.write_all(answer).await;
+        }
+    });
+
+    for relay_addr in [rejector_addr, restarter_addr] {
+        let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+        let traffic =
+            Arc::new(AppTraffic::new(Some(relay_at(relay_addr)), direct).relay_any_port());
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut app = TcpStream::connect(proxy.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (proxy_side, _) = proxy.accept().await.unwrap();
+        tokio::spawn(handle_http(proxy_side, traffic, LocalPages::default()));
+
+        let connect = format!("CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+        app.write_all(connect.as_bytes()).await.unwrap();
+        let mut established = [0u8; 39];
+        app.read_exact(&mut established).await.unwrap();
+        app.write_all(TLS_HELLO).await.unwrap();
+
+        let mut reply = [0u8; 12];
+        tokio::time::timeout(Duration::from_secs(6), app.read_exact(&mut reply))
+            .await
+            .expect("direct fallback timed out")
+            .unwrap();
+        assert_eq!(&reply, b"direct-hello");
+    }
+}
+
+#[tokio::test]
+async fn blocked_destination_does_not_fall_back_after_the_relay_accepts() {
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    drop(relay);
+    // Default EgressPolicy blocks loopback (127.0.0.1).
+    let config = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: EgressPolicy {
+            allow_loopback: false,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        ..RelayConfig::default()
+    };
+    tokio::spawn(run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp)));
+    for _ in 0..100 {
+        if TcpStream::connect(relay_addr).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let private_site = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let private_addr = private_site.local_addr().unwrap();
+    let reached = Arc::new(AtomicBool::new(false));
+    let reached_bg = reached.clone();
+    tokio::spawn(async move {
+        if let Ok((mut sock, _)) = private_site.accept().await {
+            reached_bg.store(true, Ordering::SeqCst);
+            let _ = sock.write_all(b"leaked").await;
+        }
+    });
+
+    // Direct mode allows loopback here so any fallback would be caught immediately.
+    let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+    let traffic = Arc::new(AppTraffic::new(Some(relay_at(relay_addr)), direct).relay_any_port());
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = TcpStream::connect(proxy.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (proxy_side, _) = proxy.accept().await.unwrap();
+    tokio::spawn(handle_http(proxy_side, traffic, LocalPages::default()));
+
+    let connect = format!("CONNECT {private_addr} HTTP/1.1\r\nHost: {private_addr}\r\n\r\n");
+    app.write_all(connect.as_bytes()).await.unwrap();
+    let mut established = [0u8; 39];
+    app.read_exact(&mut established).await.unwrap();
+    app.write_all(TLS_HELLO).await.unwrap();
+
+    let mut reply = Vec::new();
+    let read = tokio::time::timeout(Duration::from_secs(5), app.read_to_end(&mut reply)).await;
+    assert!(read.is_ok(), "blocked stream stayed open");
+    assert!(reply.is_empty(), "got unexpected bytes: {reply:?}");
+    assert!(
+        !reached.load(Ordering::SeqCst),
+        "blocked destination leaked to Direct Mode"
+    );
+}
+
+#[tokio::test]
+async fn empty_write_half_close_still_receives_origin_reply_on_opening_carrier() {
+    let relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    drop(relay);
+    let config = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        ..RelayConfig::default()
+    };
+    tokio::spawn(run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp)));
+    for _ in 0..100 {
+        if TcpStream::connect(relay_addr).await.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Delay the relay's 101 so the app's empty write EOF arrives while the carrier is opening.
+    let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_addr = gate.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = gate.accept().await {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                if let Ok(mut upstream) = TcpStream::connect(relay_addr).await {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                }
+            });
+        }
+    });
+
+    // Origin waits for client write-EOF before replying.
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = origin.accept().await {
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                if sock.read_to_end(&mut buf).await.is_ok() && buf.is_empty() {
+                    let _ = sock.write_all(b"after-eof").await;
+                }
+            });
+        }
+    });
+
+    let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+    let traffic = Arc::new(AppTraffic::new(Some(relay_at(gate_addr)), direct).relay_any_port());
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = TcpStream::connect(proxy.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (proxy_side, _) = proxy.accept().await.unwrap();
+    tokio::spawn(handle_http(proxy_side, traffic, LocalPages::default()));
+
+    let connect = format!("CONNECT {origin_addr} HTTP/1.1\r\nHost: {origin_addr}\r\n\r\n");
+    app.write_all(connect.as_bytes()).await.unwrap();
+    let mut established = [0u8; 39];
+    app.read_exact(&mut established).await.unwrap();
+    app.shutdown().await.unwrap();
+
+    let mut reply = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), app.read_to_end(&mut reply))
+        .await
+        .expect("origin reply timed out after empty write half-close")
+        .unwrap();
+    assert_eq!(reply, b"after-eof");
+}
+
+#[tokio::test]
+async fn stalled_upgrade_after_slow_open_respects_single_fallback_deadline() {
+    // Listener that accepts TCP (so the carrier opens) and stalls the WebSocket upgrade forever.
+    let stalled_relay = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_addr = stalled_relay.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = stalled_relay.accept().await {
+            held.push(sock);
+        }
+    });
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin_addr = origin.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = origin.accept().await {
+            tokio::spawn(async move {
+                let mut got = vec![0u8; TLS_HELLO.len()];
+                if sock.read_exact(&mut got).await.is_ok() && got == TLS_HELLO {
+                    let _ = sock.write_all(b"direct-ok").await;
+                }
+            });
+        }
+    });
+
+    let direct = Arc::new(DirectAccelerator::new().allow_loopback());
+    let pool = relay_at(stalled_addr);
+    let traffic = Arc::new(AppTraffic::new(Some(pool), direct).relay_any_port());
+    // With relay_down = false (RELAY_WAIT = 2s), dial() returns EarlyRelay carrying the original
+    // deadline. Passing a shortened remaining budget proves tunnel_early_relay honors it instead
+    // of starting a fresh 2s RELAY_WAIT timer.
+    let before = tokio::time::Instant::now();
+    let conn = traffic
+        .dial(&origin_addr.ip().to_string(), origin_addr.port())
+        .await
+        .unwrap();
+    let AppConn::EarlyRelay(stream, dial_deadline, _) = conn else {
+        panic!("expected EarlyRelay while WebSocket upgrade is stalled");
+    };
+    assert!(
+        dial_deadline <= before + RELAY_WAIT + Duration::from_millis(50),
+        "dial deadline exceeded RELAY_WAIT: {:?}",
+        dial_deadline.saturating_duration_since(before)
+    );
+
+    let (mut app, ours) = tokio::io::duplex(1024);
+    let remaining = Duration::from_millis(120);
+    let started = tokio::time::Instant::now();
+    let host = origin_addr.ip().to_string();
+    let port = origin_addr.port();
+    let carried = tokio::spawn(async move {
+        traffic
+            .tunnel(
+                ours,
+                TLS_HELLO.to_vec(),
+                AppConn::EarlyRelay(stream, started + remaining, None),
+                &host,
+                port,
+            )
+            .await
+    });
+
+    let mut reply = [0u8; 9];
+    tokio::time::timeout(Duration::from_secs(5), app.read_exact(&mut reply))
+        .await
+        .expect("direct fallback timed out")
+        .unwrap();
+    assert_eq!(&reply, b"direct-ok");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(600),
+        "fallback restarted RELAY_WAIT instead of honoring carried deadline: {elapsed:?}"
+    );
+    drop(app);
+    let _ = tokio::time::timeout(Duration::from_secs(5), carried).await;
+}
+
 #[path = "nearer_traffic_tests.rs"]
 mod nearer;

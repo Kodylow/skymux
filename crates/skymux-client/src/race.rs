@@ -7,7 +7,7 @@
 //! way only, once that is chosen.
 
 use crate::app_stream::AppStream;
-use skymux_core::MuxStream;
+use skymux_core::{CarrierPool, MuxStream, StreamEvent};
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -98,6 +98,14 @@ impl<S: AppStream> Opened<S> {
         self.ended = self.reader.read_buf(&mut self.first).await? == 0;
         Ok(())
     }
+
+    pub(crate) async fn forward_reply(&mut self, data: &[u8]) -> io::Result<()> {
+        self.writer.write_all(data).await
+    }
+
+    pub(crate) async fn close_reply(&mut self) -> io::Result<()> {
+        self.writer.shutdown().await
+    }
 }
 
 pub(crate) type Dialing = Pin<Box<dyn Future<Output = Option<TcpStream>> + Send>>;
@@ -170,6 +178,8 @@ pub(crate) struct Race {
     pub(crate) relay: MuxStream,
     /// Gives up by itself when the relay has become the better way.
     pub(crate) direct: Dialing,
+    /// How many bytes from `Opened::first` were already written to `relay`.
+    pub(crate) sent: usize,
 }
 
 pub(crate) enum Won {
@@ -184,9 +194,9 @@ impl Race {
         let Self {
             mut relay,
             mut direct,
+            mut sent,
         } = self;
         let room = relay.send_room();
-        let mut sent = 0;
         // The relay may refuse the site, which says nothing about the direct way.
         let mut refused = false;
         loop {
@@ -204,6 +214,69 @@ impl Race {
                 }
                 read = app.read_more(), if app.takes_more() => read?,
             }
+        }
+    }
+}
+
+pub(crate) enum EarlyOutcome {
+    /// The relay let a carrier in; returns how many bytes from `Opened::first` were already sent
+    /// and any direct dial that is still running.
+    Connected(MuxStream, usize, Option<Dialing>),
+    /// The direct race won before the relay opened.
+    Direct(TcpStream),
+    /// The relay sent a stream event before `pool.connected()` woke up.
+    Event(MuxStream, usize, Option<StreamEvent>),
+    /// The relay never let this device in before the deadline or reset while disconnected.
+    Fallback,
+}
+
+/// Sends repeatable handshake bytes while the relay's opening handshake is still in flight, so
+/// they travel in the tunnel upgrade request instead of waiting an extra round trip.
+pub(crate) async fn wait_early_relay<S: AppStream>(
+    pool: &CarrierPool,
+    app: &mut Opened<S>,
+    mut stream: MuxStream,
+    deadline: Instant,
+    mut direct: Option<Dialing>,
+    mut on_direct_gave_up: impl FnMut(),
+) -> io::Result<EarlyOutcome> {
+    let room = stream.send_room();
+    let mut sent = 0;
+    let mut refused = false;
+    loop {
+        let hello = hello_len(&app.first);
+        tokio::select! {
+            biased;
+            site = async {
+                match direct.as_mut() {
+                    Some(d) => d.as_mut().await,
+                    None => std::future::pending().await,
+                }
+            }, if direct.is_some() => {
+                direct = None;
+                if let Some(site) = site {
+                    return Ok(EarlyOutcome::Direct(site));
+                }
+                on_direct_gave_up();
+            }
+            () = pool.connected() => {
+                return Ok(EarlyOutcome::Connected(stream, sent, direct));
+            }
+            ev = stream.recv() => match ev {
+                Some(StreamEvent::Rst) | None if !pool.is_connected().await => {
+                    return Ok(EarlyOutcome::Fallback);
+                }
+                other => return Ok(EarlyOutcome::Event(stream, sent, other)),
+            },
+            () = tokio::time::sleep_until(deadline) => return Ok(EarlyOutcome::Fallback),
+            () = room.ready(), if sent < hello && !refused => {
+                if stream.send_data(&app.first[sent..hello]).await.is_ok() {
+                    sent = hello;
+                } else {
+                    refused = true;
+                }
+            }
+            read = app.read_more(), if app.takes_more() => read?,
         }
     }
 }
