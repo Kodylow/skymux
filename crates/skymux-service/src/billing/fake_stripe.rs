@@ -16,11 +16,23 @@ const DAY: i64 = 86_400;
 /// Path and form fields of one POST.
 type Posted = (String, Vec<(String, String)>);
 
+/// One-shot latency hook for a GET path: when the first GET reads `objects[path]`, notifies
+/// `started` (so Stripe can transition to the next state) and waits until `release` fires or
+/// `max_wait` elapses before returning the stale response.
+struct GetHook {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    max_wait: std::time::Duration,
+}
+
+type GetHooks = Arc<Mutex<HashMap<String, GetHook>>>;
+
 pub(crate) struct FakeStripe {
     pub(crate) credentials: StripeCredentials,
     credential_fetches: Arc<AtomicUsize>,
     /// Responses to GET, by path. A missing path fails like an unreachable Stripe.
     objects: Arc<Mutex<HashMap<String, Value>>>,
+    get_hook: GetHooks,
     posts: Arc<Mutex<Vec<Posted>>>,
 }
 
@@ -29,13 +41,22 @@ impl FakeStripe {
         self.credential_fetches.fetch_add(1, Ordering::Relaxed);
         self.credentials.clone()
     }
-    pub(crate) fn get(&self, path: &str) -> Result<Value> {
-        self.objects
+    pub(crate) async fn get(&self, path: &str) -> Result<Value> {
+        let val = self
+            .objects
             .lock()
             .unwrap()
             .get(path)
             .cloned()
-            .ok_or_else(|| anyhow!("Stripe unreachable: secret detail"))
+            .ok_or_else(|| anyhow!("Stripe unreachable: secret detail"))?;
+        let hook = self.get_hook.lock().unwrap().remove(path);
+        if let Some(hook) = hook {
+            hook.started.notify_one();
+            if !hook.max_wait.is_zero() {
+                let _ = tokio::time::timeout(hook.max_wait, hook.release.notified()).await;
+            }
+        }
+        Ok(val)
     }
 
     pub(crate) fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<Value> {
@@ -52,15 +73,21 @@ struct Shop {
     svc: Arc<BillingService>,
     credential_fetches: Arc<AtomicUsize>,
     objects: Arc<Mutex<HashMap<String, Value>>>,
+    get_hook: GetHooks,
     posts: Arc<Mutex<Vec<Posted>>>,
 }
 
 impl Shop {
     fn open() -> Self {
+        Self::open_with_db(None)
+    }
+
+    fn open_with_db(db_url: Option<String>) -> Self {
         let credential_fetches: Arc<AtomicUsize> = Arc::default();
         let objects: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
+        let get_hook: Arc<Mutex<HashMap<_, _>>> = Arc::default();
         let posts: Arc<Mutex<Vec<_>>> = Arc::default();
-        let mut svc = BillingService::new_with_db_url(None);
+        let mut svc = BillingService::new_with_db_url(db_url);
         svc.stripe = StripeApi::Fake(FakeStripe {
             credentials: StripeCredentials {
                 secret_key: "sk_test_fake".to_string(),
@@ -68,12 +95,14 @@ impl Shop {
             },
             credential_fetches: credential_fetches.clone(),
             objects: objects.clone(),
+            get_hook: get_hook.clone(),
             posts: posts.clone(),
         });
         let shop = Self {
             svc: Arc::new(svc),
             credential_fetches,
             objects,
+            get_hook,
             posts,
         };
         // Two pages of products: the plans are behind someone else's product.
@@ -478,4 +507,217 @@ async fn billing_status_shares_cache_with_admission_and_skips_db_for_malformed_c
     about(shop.seconds_left(&code).await, DAY);
     let _lease = shop.svc.admit(&code).await.unwrap();
     assert_eq!(shop.svc.ledger.lookups(), 1);
+}
+
+async fn exercise_concurrent_subscription_sync(db_url: Option<String>, suffix: &str) {
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    let now = now_unix_secs() as i64;
+    let sub_with_id = |id: &str, code: &str, status: &str, end: i64| {
+        let mut s = subscription(code, status, end);
+        s["id"] = json!(id);
+        s
+    };
+
+    // 1. Paying passenger denied access: `subscription.created` (incomplete) finishes after
+    //    `checkout.session.completed` (active) and must not wipe out the active pass.
+    {
+        let shop = Arc::new(Shop::open_with_db(db_url.clone()));
+        let code = shop.code();
+        let sub_id = format!("sub_{suffix}_1");
+        let sub_path = format!("/v1/subscriptions/{sub_id}");
+        let incomplete = sub_with_id(&sub_id, &code, "incomplete", now + 30 * DAY);
+        let active = sub_with_id(&sub_id, &code, "active", now + 30 * DAY);
+        let mut checkout = session(&format!("sub_race_1_{suffix}"), &code, "paid");
+        checkout["subscription"] = json!(sub_id);
+        checkout["payment_intent"] = Value::Null;
+
+        shop.put(&sub_path, incomplete.clone());
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        shop.get_hook.lock().unwrap().insert(
+            sub_path.clone(),
+            GetHook {
+                started: started.clone(),
+                release: release.clone(),
+                max_wait: Duration::from_millis(50),
+            },
+        );
+
+        let shop_a = shop.clone();
+        let created_task = tokio::spawn(async move {
+            shop_a
+                .event("customer.subscription.created", incomplete)
+                .await
+        });
+        started.notified().await;
+        shop.put(&sub_path, active);
+        let shop_b = shop.clone();
+        let release_b = release.clone();
+        let checkout_task = tokio::spawn(async move {
+            let status = shop_b.event("checkout.session.completed", checkout).await;
+            release_b.notify_one();
+            status
+        });
+        let (a_status, b_status) = tokio::join!(created_task, checkout_task);
+        assert_eq!(a_status.unwrap(), "200");
+        assert_eq!(b_status.unwrap(), "200");
+        about(shop.seconds_left(&code).await, 30 * DAY + 3600);
+        assert!(shop.svc.admit(&code).await.is_ok());
+    }
+
+    // 2. Access outlives cancellation: browser `claim-session` reading `active` finishes after
+    //    `subscription.deleted` (canceled) and must not resurrect the canceled subscription.
+    {
+        let shop = Arc::new(Shop::open_with_db(db_url.clone()));
+        let code = shop.code();
+        let sub_id = format!("sub_{suffix}_2");
+        let sub_path = format!("/v1/subscriptions/{sub_id}");
+        let sess_id = format!("cs_test_sub_race_2_{suffix}");
+        let active = sub_with_id(&sub_id, &code, "active", now + 30 * DAY);
+        let canceled = sub_with_id(&sub_id, &code, "canceled", now + 30 * DAY);
+        let mut checkout = session(&format!("sub_race_2_{suffix}"), &code, "paid");
+        checkout["subscription"] = json!(sub_id);
+        checkout["payment_intent"] = Value::Null;
+        shop.put(&format!("/v1/checkout/sessions/{sess_id}"), checkout);
+        shop.put(&sub_path, active);
+
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        shop.get_hook.lock().unwrap().insert(
+            sub_path.clone(),
+            GetHook {
+                started: started.clone(),
+                release: release.clone(),
+                max_wait: Duration::from_millis(50),
+            },
+        );
+
+        let shop_a = shop.clone();
+        let claim_task = tokio::spawn(async move {
+            shop_a
+                .post(
+                    "/api/billing/claim-session",
+                    json!({ "session_id": sess_id }),
+                )
+                .await
+                .0
+        });
+        started.notified().await;
+        shop.put(&sub_path, canceled.clone());
+        let shop_b = shop.clone();
+        let release_b = release.clone();
+        let delete_task = tokio::spawn(async move {
+            let status = shop_b
+                .event("customer.subscription.deleted", canceled)
+                .await;
+            release_b.notify_one();
+            status
+        });
+        let _ = tokio::join!(claim_task, delete_task);
+        assert_eq!(shop.seconds_left(&code).await, 0);
+        assert!(shop.svc.admit(&code).await.is_err());
+    }
+
+    // 3. Renewal lost: an older `past_due` read finishing after a renewal must not truncate
+    //    the renewed period back to the 3-day grace window.
+    {
+        let shop = Arc::new(Shop::open_with_db(db_url.clone()));
+        let code = shop.code();
+        let sub_id = format!("sub_{suffix}_3");
+        let sub_path = format!("/v1/subscriptions/{sub_id}");
+        let past_due = json!({
+            "id": sub_id,
+            "status": "past_due",
+            "items": { "data": [{ "current_period_start": now, "current_period_end": now + 30 * DAY }] },
+            "metadata": { "anon_id_hash": hash_anon_code(&code), "plan_tier": "pro" }
+        });
+        let renewed = sub_with_id(&sub_id, &code, "active", now + 60 * DAY);
+        shop.put(&sub_path, past_due.clone());
+
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        shop.get_hook.lock().unwrap().insert(
+            sub_path.clone(),
+            GetHook {
+                started: started.clone(),
+                release: release.clone(),
+                max_wait: Duration::from_millis(50),
+            },
+        );
+
+        let shop_a = shop.clone();
+        let past_due_task = tokio::spawn(async move {
+            shop_a
+                .event("customer.subscription.updated", past_due)
+                .await
+        });
+        started.notified().await;
+        shop.put(&sub_path, renewed.clone());
+        let shop_b = shop.clone();
+        let release_b = release.clone();
+        let renew_task = tokio::spawn(async move {
+            let status = shop_b.event("customer.subscription.updated", renewed).await;
+            release_b.notify_one();
+            status
+        });
+        let (a_status, b_status) = tokio::join!(past_due_task, renew_task);
+        assert_eq!(a_status.unwrap(), "200");
+        assert_eq!(b_status.unwrap(), "200");
+        about(shop.seconds_left(&code).await, 60 * DAY + 3600);
+    }
+
+    // 4. Unrelated subscriptions do not block each other while one waits on Stripe.
+    {
+        let shop = Arc::new(Shop::open_with_db(db_url));
+        let code_a = shop.code();
+        let code_b = shop.code();
+        let slow_id = format!("sub_{suffix}_slow");
+        let fast_id = format!("sub_{suffix}_fast");
+        let slow_path = format!("/v1/subscriptions/{slow_id}");
+        let fast_path = format!("/v1/subscriptions/{fast_id}");
+        let sub_a = sub_with_id(&slow_id, &code_a, "active", now + 30 * DAY);
+        let sub_b = sub_with_id(&fast_id, &code_b, "active", now + 30 * DAY);
+        shop.put(&slow_path, sub_a.clone());
+        shop.put(&fast_path, sub_b.clone());
+
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        shop.get_hook.lock().unwrap().insert(
+            slow_path,
+            GetHook {
+                started: started.clone(),
+                release: release.clone(),
+                max_wait: Duration::from_secs(5),
+            },
+        );
+
+        let shop_a = shop.clone();
+        let slow_task =
+            tokio::spawn(async move { shop_a.event("customer.subscription.updated", sub_a).await });
+        started.notified().await;
+        let fast = tokio::time::timeout(
+            Duration::from_secs(1),
+            shop.event("customer.subscription.updated", sub_b),
+        )
+        .await
+        .expect("unrelated subscription must not wait behind sub_slow");
+        assert_eq!(fast, "200");
+        release.notify_one();
+        assert_eq!(slow_task.await.unwrap(), "200");
+    }
+}
+
+#[tokio::test]
+async fn concurrent_subscription_sync_never_overwrites_newer_stripe_state() {
+    exercise_concurrent_subscription_sync(None, "mem").await;
+}
+
+#[tokio::test]
+#[ignore = "needs PostgreSQL: set SKYMUX_TEST_DATABASE_URL and run with --ignored"]
+async fn postgres_concurrent_subscription_sync_never_overwrites_newer_stripe_state() {
+    let url = std::env::var("SKYMUX_TEST_DATABASE_URL").expect("SKYMUX_TEST_DATABASE_URL");
+    let suffix = format!("{}_{}", std::process::id(), now_unix_secs());
+    exercise_concurrent_subscription_sync(Some(url), &suffix).await;
 }

@@ -10,8 +10,38 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
-use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres::{CancelToken, Client, Config, NoTls};
 use tracing::warn;
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum TlsMode {
+    Disabled,
+    Enabled,
+}
+
+/// Sends a PostgreSQL CancelRequest on a short-lived connection so a canceled or timed-out query
+/// stops waiting on a server lock immediately instead of lingering in `pg_locks`.
+pub(crate) fn cancel_in_background(tls: TlsMode, token: CancelToken) {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return;
+    };
+    handle.spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(2), async {
+            match tls {
+                TlsMode::Disabled => {
+                    let _ = token.cancel_query(NoTls).await;
+                }
+                TlsMode::Enabled => {
+                    let tls = tokio_postgres_rustls::MakeRustlsConnect::new(
+                        (*public_tls::client_config()).clone(),
+                    );
+                    let _ = token.cancel_query(tls).await;
+                }
+            }
+        })
+        .await;
+    });
+}
 
 pub(crate) const DB_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long sent data may go unacknowledged. Linux alone waits about 16 minutes.
@@ -101,9 +131,17 @@ impl Database {
         Ok(self.open().await?.0)
     }
 
-    async fn open(&self) -> Result<(Client, AbortHandle)> {
-        let config = config(&self.url)?;
+    pub(crate) fn tls_mode(&self) -> TlsMode {
         if self.url.contains("sslmode=disable") {
+            TlsMode::Disabled
+        } else {
+            TlsMode::Enabled
+        }
+    }
+
+    pub(crate) async fn open(&self) -> Result<(Client, AbortHandle)> {
+        let config = config(&self.url)?;
+        if matches!(self.tls_mode(), TlsMode::Disabled) {
             let (client, conn) = config
                 .connect(NoTls)
                 .await

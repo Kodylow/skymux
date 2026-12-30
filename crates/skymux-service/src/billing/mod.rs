@@ -23,6 +23,9 @@ mod http;
 mod ledger;
 mod state;
 mod stripe_client;
+mod sub_lock;
+#[cfg(test)]
+mod sub_lock_tests;
 mod together;
 mod webhook;
 

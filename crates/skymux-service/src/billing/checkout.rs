@@ -356,8 +356,9 @@ impl BillingService {
         .await
     }
 
-    /// Copies a subscription's current state from Stripe. Reading it fresh, instead of trusting
-    /// the event, keeps late or out-of-order webhooks from undoing newer ones.
+    /// Copies a subscription's current state from Stripe. Holding the per-subscription ledger lock
+    /// across the Stripe read and ledger write keeps concurrent or out-of-order events from
+    /// overwriting a newer Stripe state with an older response.
     pub(crate) async fn sync_subscription(
         &self,
         subscription_id: &str,
@@ -366,30 +367,45 @@ impl BillingService {
         if !is_stripe_id(subscription_id, "sub_") {
             return Err(anyhow!("invalid Stripe subscription id"));
         }
+        let mut sub_lock = self.ledger.lock_subscription(subscription_id).await?;
         let path = format!("/v1/subscriptions/{subscription_id}");
         let sub = self.stripe.get(&creds.secret_key, &path).await?;
         let metadata = |key: &str| sub.get("metadata")?.get(key)?.as_str();
-        let Some(anon_id_hash) = metadata("anon_id_hash").filter(|h| is_valid_sha256_hex(h)) else {
-            return Ok(SessionOutcome::NotSkyMux);
+        let outcome = match metadata("anon_id_hash").filter(|h| is_valid_sha256_hex(h)) {
+            Some(anon_id_hash) => {
+                let record = self
+                    .ledger
+                    .record_grant_locked(
+                        Grant {
+                            grant_id: subscription_id.to_string(),
+                            anon_id_hash: anon_id_hash.to_string(),
+                            plan_tier: metadata("plan_tier").unwrap_or("pro").to_string(),
+                            payment_intent: None,
+                            granted_at: now_unix_secs() as i64,
+                            term: Term::Until {
+                                unix: subscription_access_end(&sub)?,
+                            },
+                        },
+                        &mut sub_lock,
+                    )
+                    .await?;
+                self.finish_grant(record)
+            }
+            None => SessionOutcome::NotSkyMux,
         };
-        self.grant(Grant {
-            grant_id: subscription_id.to_string(),
-            anon_id_hash: anon_id_hash.to_string(),
-            plan_tier: metadata("plan_tier").unwrap_or("pro").to_string(),
-            payment_intent: None,
-            granted_at: now_unix_secs() as i64,
-            term: Term::Until {
-                unix: subscription_access_end(&sub)?,
-            },
-        })
-        .await
+        sub_lock.release().await;
+        Ok(outcome)
     }
 
     async fn grant(&self, grant: Grant) -> Result<SessionOutcome> {
         let record = self.ledger.record_grant(grant).await?;
+        Ok(self.finish_grant(record))
+    }
+
+    fn finish_grant(&self, record: AnonAccountRecord) -> SessionOutcome {
         self.forget_cached_access(&record.anon_id_hash);
         info!(plan_tier = %record.plan_tier, active = record.is_active(), "recorded a payment");
-        Ok(SessionOutcome::Granted(record))
+        SessionOutcome::Granted(record)
     }
 
     /// Stops a subscription from renewing. Access continues to the end of the paid period.
