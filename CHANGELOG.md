@@ -5,6 +5,26 @@ What changed for people who use SkyMux. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version (0.**7**.0) may change
 command-line options, the relay protocol or the C interface; a patch version won't.
 
+## [0.11.0] - 2026-12-30
+
+Live Wi-Fi spot and router finder on Android, deeper Wi-Fi diagnosis across every device, and full
+CoreWLAN radio details on Mac.
+
+### Added
+
+- **Find a better spot on Android.** Open **Find a better spot** from **Fix slow internet** for a
+  live 0–100 signal score, warmer/colder haptics, router delay, a 360° body-shield compass that
+  points toward the router on any Wi-Fi, walk memory back to your best spot, and 802.11mc distance
+  in meters when the access point supports it.
+- **Deeper Wi-Fi identification and specific fixes.** SkyMux now spots sticky access points (when a
+  much stronger AP for the same network is nearby), 5 GHz or 6 GHz twins while stuck on 2.4 GHz,
+  asymmetric TX/RX link speeds, crowded channels with a cleaner channel suggestion, Bluetooth audio
+  on 2.4 GHz, Battery Saver throttling, and common router brands (eero, UniFi, TP-Link, Netgear,
+  ASUS, Google Nest, Linksys, Starlink, Xfinity) for tailored settings advice.
+- **Full Mac Wi-Fi radio diagnostics.** The Mac app now reads live CoreWLAN signal, noise floor
+  (SNR), channel, channel width, TX rate, Wi-Fi generation, and Low Power Mode, and passes them
+  into **Fix slow internet**.
+
 ## [0.10.1] - 2026-12-28
 
 Shorter, calmer screens in every app, and SkyMux says what is wrong when nothing loads. Devices with
@@ -651,6 +671,7 @@ Tagged, but never published as a download.
 
 First release with Android downloads.
 
+[0.11.0]: https://github.com/Kodylow/skymux/compare/v0.10.1...v0.11.0
 [0.10.1]: https://github.com/Kodylow/skymux/compare/v0.9.0...v0.10.1
 [0.9.0]: https://github.com/Kodylow/skymux/compare/v0.6.8...v0.9.0
 [0.6.8]: https://github.com/Kodylow/skymux/compare/v0.6.7...v0.6.8
