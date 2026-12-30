@@ -54,12 +54,22 @@ pub struct Verdict {
     pub internet_ms: Option<f64>,
     /// Round trip to the internet while the link is full, in the worse direction.
     pub busy_ms: Option<f64>,
+    /// What the Wi-Fi radio reported during the check.
+    #[serde(default, skip_serializing_if = "RadioInfo::is_empty")]
+    pub radio: RadioInfo,
+    /// Plain-language identification of this Wi-Fi and network environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_summary: Option<String>,
 }
 
 pub fn judge(e: &Evidence) -> Verdict {
-    let mut verdict = Verdict::default();
+    let mut verdict = Verdict {
+        radio: e.radio.clone(),
+        ..Verdict::default()
+    };
     if e.signed_in == Some(false) {
         verdict.add(Cause::SignInNeeded, BROKEN * 2.0);
+        verdict.network_summary = summarize_network(&e.radio, &verdict);
         return verdict;
     }
     let link = Link::new(e);
@@ -74,10 +84,12 @@ pub fn judge(e: &Evidence) -> Verdict {
         .max_by(f64::total_cmp);
     if link.internet.quiet.is_none() && e.signed_in.is_none() {
         verdict.add(Cause::Offline, BROKEN * 2.0);
+        verdict.network_summary = summarize_network(&e.radio, &verdict);
         return verdict;
     }
 
     link.blame(&mut verdict);
+    radio_insights(e, &link, &mut verdict);
     names(e, &link, &mut verdict);
     whole_or_nothing(e, &mut verdict);
     far_ends(e, &link, &mut verdict);
@@ -86,6 +98,7 @@ pub fn judge(e: &Evidence) -> Verdict {
     verdict
         .findings
         .sort_by(|a, b| b.page_seconds.total_cmp(&a.page_seconds));
+    verdict.network_summary = summarize_network(&e.radio, &verdict);
     verdict
 }
 
@@ -401,12 +414,89 @@ impl<'a> Link<'a> {
 
 /// What makes the Wi-Fi slow, as far as the radio tells. Each comes with other advice.
 fn why_slow(radio: &RadioInfo) -> Cause {
+    if radio.sticky_ap_gain_db().is_some() {
+        return Cause::StickyAccessPoint;
+    }
+    if radio.is_asymmetric_tx() {
+        return Cause::WeakUploadLink;
+    }
+    if radio.has_better_band() {
+        return Cause::BetterBandAvailable;
+    }
     match (radio.is_weak(), radio.is_slow_band()) {
         (Some(true), _) => Cause::WeakSignal,
         (_, Some(true)) => Cause::SlowBand,
+        (Some(false), Some(false)) if radio.is_crowded_channel() => Cause::CrowdedChannel,
         (Some(false), Some(false)) => Cause::CrowdedWifi,
+        _ if radio.is_crowded_channel() => Cause::CrowdedChannel,
         _ => Cause::Wifi,
     }
+}
+
+/// Additional Wi-Fi and device-side problems that the radio & OS directly prove, even when the
+/// quiet router ping alone looks borderline.
+fn radio_insights(e: &Evidence, link: &Link, verdict: &mut Verdict) {
+    let radio = &e.radio;
+    let has_cause = |verdict: &Verdict, cause: Cause| {
+        verdict
+            .findings
+            .iter()
+            .any(|f| f.cause == cause && f.page_seconds >= WORTH_NAMING)
+    };
+    let wifi_spread = link.router.quiet.map_or(0.0, |w| w.spread);
+
+    if let Some(gain) = radio.sticky_ap_gain_db() {
+        if !has_cause(verdict, Cause::StickyAccessPoint) {
+            let cost = (f64::from(gain) / 10.0).clamp(0.7, 3.0);
+            verdict.add(Cause::StickyAccessPoint, cost);
+        }
+    }
+    if radio.is_asymmetric_tx() && !has_cause(verdict, Cause::WeakUploadLink) {
+        verdict.add(Cause::WeakUploadLink, 1.2);
+    }
+    if radio.has_better_band() && !has_cause(verdict, Cause::BetterBandAvailable) {
+        verdict.add(Cause::BetterBandAvailable, 0.8);
+    }
+    if radio.is_crowded_channel() && !has_cause(verdict, Cause::CrowdedChannel) {
+        let count = radio.same_channel_aps.unwrap_or(4);
+        let cost = ((f64::from(count) - 2.0) * 0.35).clamp(0.6, 2.5);
+        verdict.add(Cause::CrowdedChannel, cost);
+    }
+    if radio.is_slow_band() == Some(true)
+        && radio.bluetooth_active == Some(true)
+        && wifi_spread > 8.0
+    {
+        verdict.add(Cause::BluetoothInterference, 0.7);
+    }
+    if radio.power_save == Some(true)
+        && (verdict.wifi_ms.is_some_and(|ms| ms > GOOD_WIFI_MS)
+            || verdict.download_mbps.is_some_and(|mbps| mbps < GOOD_MBPS))
+    {
+        verdict.add(Cause::LowPowerMode, 0.6);
+    }
+}
+
+fn summarize_network(radio: &RadioInfo, verdict: &Verdict) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(summary) = radio.summary() {
+        parts.push(summary);
+    }
+    if verdict
+        .findings
+        .iter()
+        .any(|f| f.cause == Cause::SignInNeeded)
+    {
+        parts.push("Captive portal Wi-Fi".to_string());
+    } else if verdict.findings.iter().any(|f| f.cause == Cause::FarLink) {
+        parts.push("Satellite or long-distance link".to_string());
+    } else if verdict
+        .findings
+        .iter()
+        .any(|f| f.cause == Cause::ConnectionLimit)
+    {
+        parts.push("Per-connection throttled Wi-Fi".to_string());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 /// Tracks that got answers. A target that never answers is blocked, which says nothing.

@@ -385,4 +385,47 @@
     <string name="landed">SkyMux is off</string>
     <string name="landed_text">You\'ve left the cabin Wi‑Fi</string>
     <string name="turn_back_on">Turn back on</string>
+
+    <!-- Live Spot & Router Finder -->
+    <string name="spot_finder">Find a better spot</string>
+    <string name="spot_reading">Reading Wi‑Fi…</string>
+    <string name="spot_no_wifi">Not on Wi‑Fi</string>
+    <string name="spot_no_wifi_hint">Connect to a Wi‑Fi network to measure signal and find a better spot.</string>
+    <string name="spot_strong">Strong</string>
+    <string name="spot_okay">Fair</string>
+    <string name="spot_weak">Weak</string>
+    <string name="spot_score_line">%1$s · %2$d / 100</string>
+    <string name="spot_best_now">Best spot yet (%1$d dBm)</string>
+    <string name="spot_warmer">Warmer (+%1$d dB · %2$d dBm)</string>
+    <string name="spot_colder">Colder (-%1$d dB · %2$d dBm)</string>
+    <string name="spot_steady">%1$d dBm · best %2$d dBm</string>
+    <string name="spot_move_hint">Walk slowly to compare spots, or turn in a circle to find the router.</string>
+    <string name="spot_spin_title">Turn slowly in a circle</string>
+    <string name="spot_scanning_pct">Scanning direction · %1$d%%</string>
+    <string name="spot_spin_hint">Hold the phone in front of your chest and turn 360°. Your body shields the signal so SkyMux can pinpoint the router.</string>
+    <string name="spot_router_dir">Router is %1$s</string>
+    <string name="spot_router_dir_dist">Router is %1$s · ~%2$.1f m</string>
+    <string name="spot_router_spread">%1$d dB directional swing detected</string>
+    <string name="spot_best_dir">Best spot is %1$s · ~%2$d steps</string>
+    <string name="spot_ahead">straight ahead</string>
+    <string name="spot_behind">behind you</string>
+    <string name="spot_left">to your left</string>
+    <string name="spot_right">to your right</string>
+    <string name="spot_tips_title">Slowing your Wi‑Fi right now</string>
+    <string name="spot_tip_sticky_ap">Stuck on a distant access point. Toggle Wi‑Fi off and on to jump to one +%1$d dBm closer.</string>
+    <string name="spot_tip_better_band">On 2.4 GHz even though this router offers %1$s nearby. Switch to %1$s for much faster Wi‑Fi.</string>
+    <string name="spot_tip_asymmetric">Asymmetric link: receiving at %1$d Mbps but sending at only %2$d Mbps. Move closer or step out from behind walls.</string>
+    <string name="spot_tip_channel_switch">%1$d nearby networks share channel %2$d. Switch your router to channel %3$d, or use 5 GHz.</string>
+    <string name="spot_tip_channel_busy">%1$d nearby networks share channel %2$d. Use 5 GHz or restart the router to pick a quieter channel.</string>
+    <string name="spot_tip_bluetooth">Bluetooth audio is active on 2.4 GHz Wi‑Fi, which adds jitter. Switch to 5 GHz or pause Bluetooth audio.</string>
+    <string name="spot_tip_power_save">Battery Saver is on, which can throttle Wi‑Fi speed and background connections.</string>
+    <string name="spot_metric_signal">Signal</string>
+    <string name="spot_metric_band">Band</string>
+    <string name="spot_metric_link">Link speed (TX / RX)</string>
+    <string name="spot_metric_router">Router delay</string>
+    <string name="spot_metric_distance">Distance (802.11mc)</string>
+    <string name="spot_metric_neighbors">Networks on channel</string>
+    <string name="spot_meters">~%1$.1f m</string>
+    <string name="spot_scan_nearby">Scan nearby Wi‑Fi</string>
+    <string name="spot_reset">Reset best spot</string>
 </resources>

@@ -182,7 +182,7 @@ fn healthy(seed: u64, dice: &mut Dice) -> Case {
     case.radio = RadioInfo {
         signal_dbm: Some(dice.between(-65.0, -40.0) as i32),
         frequency_mhz: Some(if dice.chance(0.3) { SLOW_BAND } else { 5180 }),
-        link_mbps: None,
+        ..RadioInfo::default()
     };
     case.servers = Servers {
         bbr: dice.chance(0.4),
@@ -310,9 +310,15 @@ impl Case {
                     self.detour(BOOST, one_way, 0.0);
                 }
             }
-            // The first three stand for kinds of `Cause::Wifi`.
+            // These stand for kinds of `Cause::Wifi` or device-side radio states.
             Cause::WeakSignal
             | Cause::SlowBand
+            | Cause::BetterBandAvailable
+            | Cause::StickyAccessPoint
+            | Cause::WeakUploadLink
+            | Cause::CrowdedChannel
+            | Cause::BluetoothInterference
+            | Cause::LowPowerMode
             | Cause::CrowdedWifi
             | Cause::SignInNeeded
             | Cause::Offline

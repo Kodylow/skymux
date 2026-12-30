@@ -33,6 +33,7 @@ class FixActivity : Page() {
         super.onCreate(savedInstanceState)
         setPage(R.layout.activity_fix, R.string.fix)
         if (savedInstanceState == null) WifiFix.forget()
+        onTap(R.id.spot_finder_row) { open(SpotFinderActivity::class.java) }
         onTap(R.id.numbers_toggle) { showNumbers(!showsNumbers) }
         showNumbers(savedInstanceState?.getBoolean(KEY_NUMBERS) ?: false)
     }
@@ -109,6 +110,7 @@ class FixActivity : Page() {
     }
 
     private fun showResult(result: FixResult, before: FixResult?) {
+        findViewById<TextView>(R.id.network_summary).setTextOrHide(result.networkSummary)
         findViewById<ViewGroup>(R.id.causes).apply {
             removeAllViews()
             result.causes.forEach { addView(card(it)) }

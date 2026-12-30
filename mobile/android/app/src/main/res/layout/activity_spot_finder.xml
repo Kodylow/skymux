@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<merge xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <TextView
+        android:id="@+id/spot_headline"
+        style="@style/Text.State"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:accessibilityLiveRegion="polite"
+        android:text="@string/spot_reading" />
+
+    <TextView
+        android:id="@+id/spot_delta"
+        style="@style/Text.Body.Muted"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:text="@string/spot_move_hint" />
+
+    <LinearLayout
+        style="@style/Card"
+        android:layout_marginTop="16dp"
+        android:divider="@null"
+        android:gravity="center_horizontal"
+        android:padding="16dp">
+
+        <dev.skymux.screens.CompassDialView
+            android:id="@+id/compass_dial"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:importantForAccessibility="no" />
+
+        <TextView
+            android:id="@+id/compass_status"
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:gravity="center"
+            android:text="@string/spot_spin_title" />
+
+        <TextView
+            android:id="@+id/compass_hint"
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:text="@string/spot_spin_hint" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/spot_tips_card"
+        style="@style/Card"
+        android:layout_marginTop="16dp"
+        android:divider="@null"
+        android:padding="16dp"
+        android:visibility="gone">
+
+        <TextView
+            style="@style/Text.Title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:accessibilityHeading="true"
+            android:text="@string/spot_tips_title" />
+
+        <TextView
+            android:id="@+id/spot_tips"
+            style="@style/Text.Body.Muted"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/spot_values"
+        style="@style/Card"
+        android:layout_marginTop="16dp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="24dp"
+        android:divider="@drawable/gap"
+        android:orientation="vertical"
+        android:showDividers="middle">
+
+        <Button
+            android:id="@+id/scan_nearby"
+            style="@style/Button.Main"
+            android:text="@string/spot_scan_nearby"
+            android:visibility="gone" />
+
+        <Button
+            android:id="@+id/reset_spot"
+            style="@style/Button.Quiet"
+            android:text="@string/spot_reset" />
+    </LinearLayout>
+</merge>

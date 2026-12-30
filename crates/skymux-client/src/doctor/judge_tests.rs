@@ -95,7 +95,7 @@ fn a_wait_belongs_to_the_part_where_it_begins() {
         e.radio = RadioInfo {
             signal_dbm,
             frequency_mhz,
-            link_mbps: None,
+            ..RadioInfo::default()
         };
         causes(&e)
     };
@@ -202,4 +202,48 @@ fn damaged_evidence_is_judged_without_a_crash() {
     e.own_names = Some(NameServer::default());
     e.one_download.progress = vec![(f64::NAN, u64::MAX), (0.0, 0)];
     judge(&e);
+}
+
+#[test]
+fn rich_radio_info_identifies_sticky_ap_asymmetric_tx_better_band_and_crowded_channel() {
+    let mut e = good();
+    e.radio.signal_dbm = Some(-74);
+    e.radio.stronger_same_ssid_dbm = Some(-58);
+    e.radio.frequency_mhz = Some(2437);
+    e.radio.better_band_mhz = Some(5180);
+    e.radio.tx_mbps = Some(14);
+    e.radio.rx_mbps = Some(260);
+    e.radio.channel = Some(6);
+    e.radio.same_channel_aps = Some(6);
+    e.radio.recommended_channel = Some(11);
+    e.radio.bssid_oui = Some("18:90:88".to_string());
+
+    let verdict = judge(&e);
+    let found: Vec<Cause> = verdict.findings.iter().map(|f| f.cause).collect();
+    assert!(found.contains(&Cause::StickyAccessPoint), "{found:?}");
+    assert!(found.contains(&Cause::WeakUploadLink), "{found:?}");
+    assert!(found.contains(&Cause::BetterBandAvailable), "{found:?}");
+    assert!(found.contains(&Cause::CrowdedChannel), "{found:?}");
+    assert!(
+        verdict
+            .network_summary
+            .as_deref()
+            .is_some_and(|s| s.contains("2.4 GHz") && s.contains("eero")),
+        "{:?}",
+        verdict.network_summary
+    );
+
+    let report = super::super::Report::new(&verdict, None);
+    let sticky = report
+        .findings
+        .iter()
+        .find(|p| p.cause == Cause::StickyAccessPoint)
+        .unwrap();
+    assert!(sticky.you.contains("+16 dBm"), "{}", sticky.you);
+    let crowded = report
+        .findings
+        .iter()
+        .find(|p| p.cause == Cause::CrowdedChannel)
+        .unwrap();
+    assert!(crowded.you.contains("channel 11"), "{}", crowded.you);
 }

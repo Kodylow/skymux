@@ -11,6 +11,17 @@
         android:text="@string/fix_intro" />
 
     <LinearLayout
+        style="@style/Card"
+        android:layout_marginTop="16dp">
+
+        <dev.skymux.screens.RowView
+            android:id="@+id/spot_finder_row"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:title="@string/spot_finder" />
+    </LinearLayout>
+
+    <LinearLayout
         android:id="@+id/progress"
         style="@style/Card"
         android:layout_marginTop="16dp"
@@ -43,6 +54,14 @@
         android:layout_marginTop="16dp"
         android:orientation="vertical"
         android:visibility="gone">
+
+        <TextView
+            android:id="@+id/network_summary"
+            style="@style/Text.Small"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:visibility="gone" />
 
         <LinearLayout
             android:id="@+id/causes"
