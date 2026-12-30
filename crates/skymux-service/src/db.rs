@@ -115,7 +115,9 @@ impl Database {
             });
             Ok((client, task.abort_handle()))
         } else {
-            let tls = tokio_postgres_rustls::MakeRustlsConnect::new(public_tls::client_config());
+            let tls = tokio_postgres_rustls::MakeRustlsConnect::new(
+                (*public_tls::client_config()).clone(),
+            );
             let (client, conn) = config
                 .connect(tls)
                 .await

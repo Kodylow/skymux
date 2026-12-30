@@ -2,7 +2,7 @@
 
 use super::answers::{sought_word, Answer};
 use super::html::{self, Page, Slot};
-use super::images::Shrunk;
+use super::images::{Preview, Shrunk};
 use super::loader::{Loader, Response};
 use super::picture_loads::PictureLoads;
 use super::pictures::PictureQueue;
@@ -122,12 +122,16 @@ pub(super) async fn build(
 
     // They finish in any order, because each one names the slot it fills.
     let urls: Vec<_> = slots.iter().map(|slot| slot.url.clone()).collect();
+    let preview = if previews {
+        Preview::Include
+    } else {
+        Preview::Skip
+    };
     let styles = move |i: usize, image: Shrunk| {
-        let preview = image.preview.filter(|_| previews);
-        let preview = preview.map(|preview| preview.into_style(&slots[i]));
+        let preview = image.preview.map(|preview| preview.into_style(&slots[i]));
         (preview, image.full.into_style(&slots[i]))
     };
-    let mut images = PictureLoads::new(urls.into_iter().enumerate(), loader, styles);
+    let mut images = PictureLoads::new(urls.into_iter().enumerate(), loader, preview, styles);
     let mut full_images = VecDeque::new();
     let mut has_waited = false;
     loop {

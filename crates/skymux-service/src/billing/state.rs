@@ -1,7 +1,7 @@
 //! What the shop keeps while it runs: its ledger, its way to Stripe, and what it checked recently.
 
 use super::code::hash_anon_code;
-use super::ledger::Ledger;
+use super::ledger::{AnonAccountRecord, Ledger};
 use super::stripe_client::{StripeApi, StripePlanPrice};
 use anyhow::{anyhow, Result};
 use futures_util::future::{BoxFuture, Shared};
@@ -48,36 +48,64 @@ impl Access {
     }
 }
 
+/// A recently fetched account record.
+#[derive(Clone)]
+pub(super) struct CachedAccount {
+    pub(super) record: AnonAccountRecord,
+    pub(super) cached_at: u64,
+}
+
+/// Outcome of a shared account lookup.
+#[derive(Clone)]
+pub(super) enum LookupOutcome {
+    Found(AnonAccountRecord),
+    Failed(Arc<str>),
+}
+
 #[derive(Default)]
 pub(crate) struct AccessCache {
-    /// `anon_id_hash -> (active_until_unix, cached_at_unix)`
-    pub(super) entries: HashMap<String, (i64, u64)>,
+    /// `anon_id_hash -> cached account record`
+    pub(super) entries: HashMap<String, CachedAccount>,
     /// Lookups in progress, each with a number that tells it from a later one for the same hash.
-    pub(super) lookups: HashMap<String, (u64, Shared<BoxFuture<'static, Access>>)>,
+    pub(super) lookups: HashMap<String, (u64, Shared<BoxFuture<'static, LookupOutcome>>)>,
     pub(super) next_lookup: u64,
 }
 
 impl AccessCache {
-    pub(super) fn fresh(&self, hash: &str, now: u64) -> Option<bool> {
-        let &(until, cached_at) = self.entries.get(hash)?;
-        let active = until > now as i64;
+    pub(super) fn fresh(&self, hash: &str, now: u64) -> Option<AnonAccountRecord> {
+        let entry = self.entries.get(hash)?;
+        let active = entry
+            .record
+            .active_until_unix
+            .is_some_and(|until| until > now as i64);
         let ttl = if active {
             ACTIVE_CACHE_TTL_SECS
         } else {
             INACTIVE_CACHE_TTL_SECS
         };
-        (now.saturating_sub(cached_at) < ttl).then_some(active)
+        (now.saturating_sub(entry.cached_at) < ttl).then(|| entry.record.clone())
     }
 
-    pub(super) fn insert(&mut self, hash: String, until: i64, now: u64) {
+    pub(super) fn insert(&mut self, record: AnonAccountRecord, now: u64) {
         if self.entries.len() >= MAX_CACHED_CODES {
             // Made-up codes must not push out paying ones.
-            self.entries.retain(|_, (until, _)| *until > now as i64);
+            self.entries.retain(|_, entry| {
+                entry
+                    .record
+                    .active_until_unix
+                    .is_some_and(|until| until > now as i64)
+            });
             if self.entries.len() >= MAX_CACHED_CODES {
                 self.entries.clear();
             }
         }
-        self.entries.insert(hash, (until, now));
+        self.entries.insert(
+            record.anon_id_hash.clone(),
+            CachedAccount {
+                record,
+                cached_at: now,
+            },
+        );
     }
 }
 

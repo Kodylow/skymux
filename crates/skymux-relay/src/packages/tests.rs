@@ -168,3 +168,39 @@ fn a_search_ends_at_its_deadline() {
     let mut search = Search::new(&request, Instant::now());
     assert_eq!(search.go_on(), Err(TOO_LATE));
 }
+
+#[test]
+fn cache_evicts_least_recently_used_without_wiping_hot_packages() {
+    let sample = list(r#"{"versions": {"1.0.0": {}}}"#).unwrap();
+    let mut kept = Kept::new(sample.bytes * 2);
+    let t0 = Instant::now();
+    kept.keep("hot".to_string(), &sample, t0);
+    kept.keep("cold".to_string(), &sample, t0 + Duration::from_secs(1));
+    // Touching "hot" makes "cold" the oldest-used entry.
+    assert!(kept.get("hot", t0 + Duration::from_secs(2)).is_some());
+    kept.keep("new".to_string(), &sample, t0 + Duration::from_secs(3));
+    assert!(kept.get("hot", t0 + Duration::from_secs(4)).is_some());
+    assert!(kept.get("new", t0 + Duration::from_secs(4)).is_some());
+    assert!(kept.get("cold", t0 + Duration::from_secs(4)).is_none());
+}
+
+#[tokio::test]
+async fn concurrent_requests_for_the_same_package_share_one_fetch() {
+    let cache = Arc::new(PackageCache::new(MAX_KEPT_BYTES));
+    let fetches = Arc::new(AtomicUsize::new(0));
+    let requests = (0..8).map(|_| {
+        let (cache, fetches) = (Arc::clone(&cache), Arc::clone(&fetches));
+        async move {
+            cache
+                .get_or_load("react", move || async move {
+                    fetches.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    Ok(PackageList::read(br#"{"versions": {"1.0.0": {}}}"#)?)
+                })
+                .await
+        }
+    });
+    let results = futures_util::future::join_all(requests).await;
+    assert!(results.iter().all(Result::is_ok));
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+}

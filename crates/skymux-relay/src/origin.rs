@@ -10,12 +10,13 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
 };
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 use tokio_rustls::TlsConnector;
 
 const STAGE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -76,9 +77,28 @@ impl OriginRequest {
     }
 }
 
+#[derive(Default)]
+struct IdlePool {
+    by_origin: HashMap<OriginKey, Vec<IdleConn>>,
+    reaper_active: bool,
+}
+
+impl IdlePool {
+    fn total(&self) -> usize {
+        self.by_origin.values().map(Vec::len).sum()
+    }
+
+    fn prune_expired(&mut self) {
+        self.by_origin.retain(|_, conns| {
+            conns.retain(|c| c.since.elapsed() < IDLE_TIMEOUT);
+            !conns.is_empty()
+        });
+    }
+}
+
 pub(crate) struct Upstream {
     tls: Arc<ClientConfig>,
-    idle: Mutex<HashMap<OriginKey, Vec<IdleConn>>>,
+    idle: Mutex<IdlePool>,
 }
 
 struct ExchangeError {
@@ -101,7 +121,7 @@ impl Upstream {
     pub(crate) fn new(tls: Arc<ClientConfig>) -> Self {
         Self {
             tls,
-            idle: Mutex::new(HashMap::new()),
+            idle: Mutex::new(IdlePool::default()),
         }
     }
 
@@ -155,14 +175,14 @@ impl Upstream {
         Ok(resp)
     }
 
-    fn idle(&self) -> std::sync::MutexGuard<'_, HashMap<OriginKey, Vec<IdleConn>>> {
+    fn idle(&self) -> std::sync::MutexGuard<'_, IdlePool> {
         self.idle.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Most recently used live connection to an address the host still resolves to.
     fn take_idle(&self, key: &OriginKey, addrs: &[SocketAddr]) -> Option<IdleConn> {
-        let mut idle = self.idle();
-        let conns = idle.get_mut(key)?;
+        let mut pool = self.idle();
+        let conns = pool.by_origin.get_mut(key)?;
         let mut found = None;
         while let Some(mut conn) = conns.pop() {
             if conn.since.elapsed() < IDLE_TIMEOUT
@@ -174,18 +194,21 @@ impl Upstream {
             }
         }
         if conns.is_empty() {
-            idle.remove(key);
+            pool.by_origin.remove(key);
         }
         found
     }
 
     fn put_idle(self: &Arc<Self>, key: OriginKey, stream: OriginStream, addr: SocketAddr) {
-        {
-            let mut idle = self.idle();
-            if idle.values().map(Vec::len).sum::<usize>() >= MAX_IDLE_TOTAL {
-                return;
+        let start_reaper = {
+            let mut pool = self.idle();
+            if pool.total() >= MAX_IDLE_TOTAL {
+                pool.prune_expired();
+                if pool.total() >= MAX_IDLE_TOTAL {
+                    return;
+                }
             }
-            let conns = idle.entry(key).or_default();
+            let conns = pool.by_origin.entry(key).or_default();
             if conns.len() >= MAX_IDLE_PER_ORIGIN {
                 return;
             }
@@ -194,15 +217,24 @@ impl Upstream {
                 addr,
                 since: Instant::now(),
             });
+            !std::mem::replace(&mut pool.reaper_active, true)
+        };
+        if !start_reaper {
+            return;
         }
         let upstream = Arc::downgrade(self);
         tokio::spawn(async move {
-            tokio::time::sleep(IDLE_TIMEOUT).await;
-            if let Some(upstream) = upstream.upgrade() {
-                upstream.idle().retain(|_, conns| {
-                    conns.retain(|c| c.since.elapsed() < IDLE_TIMEOUT);
-                    !conns.is_empty()
-                });
+            loop {
+                tokio::time::sleep(IDLE_TIMEOUT).await;
+                let Some(upstream) = upstream.upgrade() else {
+                    return;
+                };
+                let mut pool = upstream.idle();
+                pool.prune_expired();
+                if pool.by_origin.is_empty() {
+                    pool.reaper_active = false;
+                    return;
+                }
             }
         });
     }
@@ -622,6 +654,13 @@ mod tests {
             up.fetch(&get(addr), &[addr], 1024).await.unwrap();
         }
         assert_eq!(conns.load(Ordering::SeqCst), 1);
+        assert!(up.idle().reaper_active);
+        tokio::time::pause();
+        tokio::task::yield_now().await;
+        tokio::time::advance(IDLE_TIMEOUT + Duration::from_secs(1)).await;
+        tokio::task::yield_now().await;
+        let pool = up.idle();
+        assert_eq!((pool.total(), pool.reaper_active), (0, false));
     }
 
     #[tokio::test]

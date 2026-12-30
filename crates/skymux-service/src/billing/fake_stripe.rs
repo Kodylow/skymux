@@ -7,6 +7,7 @@ use anyhow::{anyhow, Result};
 use ring::hmac;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const WEBHOOK_SECRET: &str = "whsec_fake";
@@ -17,12 +18,17 @@ type Posted = (String, Vec<(String, String)>);
 
 pub(crate) struct FakeStripe {
     pub(crate) credentials: StripeCredentials,
+    credential_fetches: Arc<AtomicUsize>,
     /// Responses to GET, by path. A missing path fails like an unreachable Stripe.
     objects: Arc<Mutex<HashMap<String, Value>>>,
     posts: Arc<Mutex<Vec<Posted>>>,
 }
 
 impl FakeStripe {
+    pub(crate) fn credentials(&self) -> StripeCredentials {
+        self.credential_fetches.fetch_add(1, Ordering::Relaxed);
+        self.credentials.clone()
+    }
     pub(crate) fn get(&self, path: &str) -> Result<Value> {
         self.objects
             .lock()
@@ -44,12 +50,14 @@ impl FakeStripe {
 
 struct Shop {
     svc: Arc<BillingService>,
+    credential_fetches: Arc<AtomicUsize>,
     objects: Arc<Mutex<HashMap<String, Value>>>,
     posts: Arc<Mutex<Vec<Posted>>>,
 }
 
 impl Shop {
     fn open() -> Self {
+        let credential_fetches: Arc<AtomicUsize> = Arc::default();
         let objects: Arc<Mutex<HashMap<String, Value>>> = Arc::default();
         let posts: Arc<Mutex<Vec<_>>> = Arc::default();
         let mut svc = BillingService::new_with_db_url(None);
@@ -58,11 +66,13 @@ impl Shop {
                 secret_key: "sk_test_fake".to_string(),
                 webhook_secret: Some(WEBHOOK_SECRET.to_string()),
             },
+            credential_fetches: credential_fetches.clone(),
             objects: objects.clone(),
             posts: posts.clone(),
         });
         let shop = Self {
             svc: Arc::new(svc),
+            credential_fetches,
             objects,
             posts,
         };
@@ -398,4 +408,74 @@ async fn checkout_finds_plans_past_the_first_page_and_rejects_bad_requests() {
         )
         .await;
     assert_eq!(status, "400");
+}
+
+#[tokio::test]
+async fn each_billing_request_fetches_stripe_credentials_at_most_once() {
+    let shop = Shop::open();
+    let code = shop.code();
+    let now = now_unix_secs() as i64;
+    let fetches = || shop.credential_fetches.load(Ordering::Relaxed);
+
+    // Cold-cache checkout loads plans and creates the session with one credentials fetch.
+    let (status, _) = shop
+        .post(
+            "/api/billing/checkout",
+            json!({ "account_code": code, "plan_tier": "flight_pass" }),
+        )
+        .await;
+    assert_eq!(status, "200");
+    assert_eq!(fetches(), 1);
+
+    // Subscription webhook verifies the signature and syncs the subscription with one fetch.
+    let mut checkout = session("sub", &code, "paid");
+    checkout["subscription"] = json!("sub_1");
+    checkout["payment_intent"] = Value::Null;
+    shop.put(
+        "/v1/subscriptions/sub_1",
+        subscription(&code, "active", now + 30 * DAY),
+    );
+    shop.put("/v1/checkout/sessions/cs_test_sub", checkout.clone());
+    assert_eq!(
+        shop.event("checkout.session.completed", checkout).await,
+        "200"
+    );
+    assert_eq!(fetches(), 2);
+
+    // Claiming a subscription checkout session fetches credentials once too.
+    let (status, _) = shop
+        .post(
+            "/api/billing/claim-session",
+            json!({ "session_id": "cs_test_sub" }),
+        )
+        .await;
+    assert_eq!(status, "200");
+    assert_eq!(fetches(), 3);
+}
+
+#[tokio::test]
+async fn billing_status_shares_cache_with_admission_and_skips_db_for_malformed_codes() {
+    let shop = Shop::open();
+    let code = shop.code();
+    shop.event("checkout.session.completed", session("one", &code, "paid"))
+        .await;
+    assert_eq!(shop.svc.ledger.lookups(), 0);
+
+    // Malformed codes never touch the database.
+    let (status, body) = shop
+        .call(
+            "GET",
+            "/api/billing/status",
+            &[("x-skymux-account", "not-a-valid-code")],
+            b"",
+        )
+        .await;
+    assert_eq!((status.as_str(), &body["active"]), ("200", &json!(false)));
+    assert_eq!(shop.svc.ledger.lookups(), 0);
+
+    // Status polls and tunnel admissions share one cached lookup.
+    about(shop.seconds_left(&code).await, DAY);
+    about(shop.seconds_left(&code).await, DAY);
+    let _lease = shop.svc.admit(&code).await.unwrap();
+    assert_eq!(shop.svc.ledger.lookups(), 1);
 }

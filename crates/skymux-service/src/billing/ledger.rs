@@ -62,7 +62,7 @@ pub struct AnonAccountRecord {
 }
 
 impl AnonAccountRecord {
-    fn free(anon_id_hash: &str) -> Self {
+    pub(crate) fn free(anon_id_hash: &str) -> Self {
         Self {
             anon_id_hash: anon_id_hash.to_string(),
             plan_tier: "free".to_string(),

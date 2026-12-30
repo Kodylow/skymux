@@ -2,7 +2,7 @@
 //! satellite, so the relay starts with its best guess. What the browser asks for goes first.
 
 use super::html::Slot;
-use super::images::Shrunk;
+use super::images::{Preview, Shrunk};
 use super::loader::Loader;
 use super::picture_loads::PictureLoads;
 use super::pieces::{Compressor, Known};
@@ -48,7 +48,7 @@ impl PictureQueue {
         let mut waiting: Vec<_> = slots.into_iter().map(|slot| slot.url).enumerate().collect();
         waiting.sort_by_key(|(i, _)| turn(*i, false, None, hints[*i]));
         let answer = |_, picture: Shrunk| picture.full.into_answer();
-        let mut loads = PictureLoads::new(waiting, self.loader, answer);
+        let mut loads = PictureLoads::new(waiting, self.loader, Preview::Skip, answer);
         // A picture's type, a line break and the picture, or nothing if it did not load.
         let mut ready: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
         let mut news = sink.asked.subscribe();
