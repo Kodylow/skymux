@@ -79,7 +79,7 @@ impl StripeApi {
         match self {
             Self::Live => stripe_request("GET", secret_key, path, &[], None).await,
             #[cfg(test)]
-            Self::Fake(fake) => fake.get(path),
+            Self::Fake(fake) => fake.get(path).await,
         }
     }
 

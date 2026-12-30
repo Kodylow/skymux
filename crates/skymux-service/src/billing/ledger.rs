@@ -5,6 +5,7 @@
 //! `refunded_payments`, which makes a refund stick even if it arrives before the grant or the buyer
 //! reloads the success page afterwards. `anon_accounts` holds the result of replaying the grants.
 
+use super::sub_lock::{KeyedLocks, PgSubLock, SubscriptionLock};
 use super::together::Together;
 use crate::clock::now_unix_secs;
 use crate::db::{with_timeout, Database, SharedClient, DB_TIMEOUT};
@@ -156,6 +157,7 @@ enum Backend {
 
 pub(crate) struct Ledger {
     backend: Backend,
+    sub_locks: KeyedLocks,
     #[cfg(test)]
     lookups: std::sync::atomic::AtomicUsize,
 }
@@ -172,9 +174,24 @@ impl Ledger {
         };
         Self {
             backend,
+            sub_locks: KeyedLocks::default(),
             #[cfg(test)]
             lookups: Default::default(),
         }
+    }
+
+    /// Serializes Stripe reads and ledger writes for one subscription, both within this process
+    /// and across processes sharing PostgreSQL.
+    pub(crate) async fn lock_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> Result<SubscriptionLock> {
+        let local = self.sub_locks.lock(subscription_id).await;
+        let pg = match &self.backend {
+            Backend::Postgres(pg) => Some(pg.lock_subscription(subscription_id).await?),
+            Backend::Memory(_) => None,
+        };
+        Ok(SubscriptionLock::new(pg, local, subscription_id))
     }
 
     /// `true` when purchases survive a restart.
@@ -210,21 +227,31 @@ impl Ledger {
     pub(crate) async fn record_grant(&self, grant: Grant) -> Result<AnonAccountRecord> {
         match &self.backend {
             Backend::Postgres(pg) => with_timeout(pg.record_grant(&grant)).await,
-            Backend::Memory(mem) => {
-                let mut mem = mem.lock().await;
-                let hash = grant.anon_id_hash.clone();
-                match mem.grants.get_mut(&grant.grant_id) {
-                    Some(existing) => {
-                        if matches!(grant.term, Term::Until { .. }) {
-                            existing.term = grant.term;
-                        }
-                    }
-                    None => {
-                        mem.grants.insert(grant.grant_id.clone(), grant);
-                    }
-                }
-                Ok(mem.account(&hash))
+            Backend::Memory(mem) => Ok(record_grant_in_memory(mem, grant).await),
+        }
+    }
+
+    /// Records a subscription grant through the connection that owns `lock`, so losing the
+    /// PostgreSQL advisory-lock session aborts the write instead of committing stale state.
+    pub(crate) async fn record_grant_locked(
+        &self,
+        grant: Grant,
+        lock: &mut SubscriptionLock,
+    ) -> Result<AnonAccountRecord> {
+        if grant.grant_id != lock.subscription_id() {
+            return Err(anyhow!("subscription lock does not match grant"));
+        }
+        match &self.backend {
+            Backend::Postgres(_) => {
+                let pg = lock
+                    .pg_mut()
+                    .ok_or_else(|| anyhow!("missing PostgreSQL subscription lock"))?;
+                let client = pg.begin_query()?;
+                let record = with_timeout(write_grant(client, &grant)).await?;
+                pg.finish_query();
+                Ok(record)
             }
+            Backend::Memory(mem) => Ok(record_grant_in_memory(mem, grant).await),
         }
     }
 
@@ -337,36 +364,15 @@ impl PgLedger {
         Ok(row.map(|row| row.get(0)))
     }
 
+    async fn lock_subscription(&self, subscription_id: &str) -> Result<PgSubLock> {
+        self.ensure_schema().await?;
+        PgSubLock::acquire(&self.db, subscription_id).await
+    }
+
     async fn record_grant(&self, grant: &Grant) -> Result<AnonAccountRecord> {
         self.ensure_schema().await?;
         let mut client = self.db.connect().await?;
-        let tx = begin_write(&mut client).await?;
-        let (duration_secs, fixed_until) = match grant.term {
-            Term::Duration { secs } => (Some(secs), None),
-            Term::Until { unix } => (None, Some(unix)),
-        };
-        // The WHERE clause keeps a repeated one-time pass from changing anything.
-        tx.execute(
-            "INSERT INTO public.pass_grants
-                (grant_id, anon_id_hash, plan_tier, payment_intent, granted_at,
-                 duration_secs, fixed_until)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             ON CONFLICT (grant_id) DO UPDATE SET fixed_until = EXCLUDED.fixed_until
-             WHERE pass_grants.fixed_until IS NOT NULL AND EXCLUDED.fixed_until IS NOT NULL",
-            &[
-                &grant.grant_id,
-                &grant.anon_id_hash,
-                &grant.plan_tier,
-                &grant.payment_intent,
-                &grant.granted_at,
-                &duration_secs,
-                &fixed_until,
-            ],
-        )
-        .await?;
-        let record = refresh_account(&tx, &grant.anon_id_hash).await?;
-        tx.commit().await?;
-        Ok(record)
+        write_grant(&mut client, grant).await
     }
 
     async fn record_refund(&self, payment_intent: &str) -> Result<Vec<String>> {
@@ -396,8 +402,65 @@ impl PgLedger {
     }
 }
 
+async fn record_grant_in_memory(mem: &Mutex<MemoryLedger>, grant: Grant) -> AnonAccountRecord {
+    let mut mem = mem.lock().await;
+    let hash = grant.anon_id_hash.clone();
+    match mem.grants.get_mut(&grant.grant_id) {
+        Some(existing) => {
+            if matches!(grant.term, Term::Until { .. }) {
+                existing.term = grant.term;
+            }
+        }
+        None => {
+            mem.grants.insert(grant.grant_id.clone(), grant);
+        }
+    }
+    mem.account(&hash)
+}
+
+async fn write_grant(client: &mut Client, grant: &Grant) -> Result<AnonAccountRecord> {
+    let tx = begin_write(client).await?;
+    let (duration_secs, fixed_until) = match grant.term {
+        Term::Duration { secs } => (Some(secs), None),
+        Term::Until { unix } => (None, Some(unix)),
+    };
+    // The WHERE clause keeps a repeated one-time pass from changing anything.
+    tx.execute(
+        "INSERT INTO public.pass_grants
+            (grant_id, anon_id_hash, plan_tier, payment_intent, granted_at,
+             duration_secs, fixed_until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         ON CONFLICT (grant_id) DO UPDATE SET fixed_until = EXCLUDED.fixed_until
+         WHERE pass_grants.fixed_until IS NOT NULL AND EXCLUDED.fixed_until IS NOT NULL",
+        &[
+            &grant.grant_id,
+            &grant.anon_id_hash,
+            &grant.plan_tier,
+            &grant.payment_intent,
+            &grant.granted_at,
+            &duration_secs,
+            &fixed_until,
+        ],
+    )
+    .await?;
+    let record = refresh_account(&tx, &grant.anon_id_hash).await?;
+    tx.commit().await?;
+    Ok(record)
+}
+
 async fn begin_write(client: &mut Client) -> Result<Transaction<'_>> {
     let tx = client.transaction().await?;
+    // Bound every write transaction on the server side too, so even SIGKILL during a blocked row
+    // lock cannot leave advisory locks held indefinitely in PostgreSQL, without loosening a
+    // stricter timeout already configured on the server or connection.
+    tx.execute(
+        "SELECT set_config('statement_timeout', $1, true)
+         FROM pg_settings
+         WHERE name = 'statement_timeout'
+           AND (setting::bigint = 0 OR setting::bigint > $1::bigint)",
+        &[&DB_TIMEOUT.as_millis().to_string()],
+    )
+    .await?;
     tx.execute("SELECT pg_advisory_xact_lock($1)", &[&LEDGER_LOCK_ID])
         .await?;
     Ok(tx)
