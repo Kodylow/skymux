@@ -10,8 +10,9 @@ use crate::cores::CpuShare;
 use crate::fetcher::{build_http_request, check_allowed_addrs, OriginFetcher, WebRequest};
 use crate::owner::Owner;
 use crate::session::RelayStream;
-use anyhow::{ensure, Context, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use bytes::Bytes;
+use futures_util::future::{BoxFuture, FutureExt, Shared};
 use list::{PackageList, Text};
 use search::{Search, TOO_LATE, TOO_MANY};
 use skymux_net::Head;
@@ -20,6 +21,7 @@ use skymux_proto::packages::{
 };
 use skymux_proto::{Frame, MAX_CHUNK_LEN};
 use std::collections::HashMap;
+use std::future::Future;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -79,44 +81,142 @@ fn lock<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
     what.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Lists that were read lately. They are public and the same for everyone.
-#[derive(Default)]
-struct Kept {
-    lists: HashMap<String, (Instant, Arc<PackageList>)>,
-    bytes: usize,
+type SharedLoad = Shared<BoxFuture<'static, std::result::Result<Arc<PackageList>, Arc<str>>>>;
+
+struct KeptEntry {
+    inserted: Instant,
+    last_used: Instant,
+    list: Arc<PackageList>,
 }
 
-static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
+/// Lists that were read lately. They are public and the same for everyone.
+struct Kept {
+    lists: HashMap<String, KeptEntry>,
+    /// Fetches in progress, so concurrent installs share one upstream request and parse.
+    inflight: HashMap<String, SharedLoad>,
+    bytes: usize,
+    max_bytes: usize,
+}
+
+struct PackageCache {
+    state: Mutex<Kept>,
+}
+
+static KEPT: LazyLock<Arc<PackageCache>> =
+    LazyLock::new(|| Arc::new(PackageCache::new(MAX_KEPT_BYTES)));
 
 impl Kept {
-    fn get(&self, name: &str) -> Option<Arc<PackageList>> {
-        let (since, list) = self.lists.get(name)?;
-        (since.elapsed() < FRESH_FOR).then(|| list.clone())
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            lists: HashMap::new(),
+            inflight: HashMap::new(),
+            bytes: 0,
+            max_bytes,
+        }
     }
 
-    fn keep(&mut self, name: String, list: &Arc<PackageList>) {
+    fn get(&mut self, name: &str, now: Instant) -> Option<Arc<PackageList>> {
+        let entry = self.lists.get_mut(name)?;
+        if now.saturating_duration_since(entry.inserted) >= FRESH_FOR {
+            return None;
+        }
+        entry.last_used = now;
+        Some(entry.list.clone())
+    }
+
+    fn keep(&mut self, name: String, list: &Arc<PackageList>, now: Instant) {
         self.remove(&name);
-        if self.bytes + list.bytes > MAX_KEPT_BYTES {
-            let is_old = |(since, _): &(Instant, _)| since.elapsed() >= FRESH_FOR;
-            let old = self.lists.iter().filter(|(_, kept)| is_old(kept));
-            let mut gone: Vec<_> = old.map(|(name, _)| name.clone()).collect();
-            if gone.is_empty() {
-                gone = self.lists.keys().cloned().collect();
-            }
-            for name in gone {
+        if list.bytes > self.max_bytes {
+            return;
+        }
+        if self.bytes + list.bytes > self.max_bytes {
+            let expired: Vec<String> = self
+                .lists
+                .iter()
+                .filter(|(_, entry)| now.saturating_duration_since(entry.inserted) >= FRESH_FOR)
+                .map(|(name, _)| name.clone())
+                .collect();
+            for name in expired {
                 self.remove(&name);
             }
+            while self.bytes + list.bytes > self.max_bytes {
+                let Some(oldest) = self
+                    .lists
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(name, _)| name.clone())
+                else {
+                    break;
+                };
+                self.remove(&oldest);
+            }
         }
-        if self.bytes + list.bytes <= MAX_KEPT_BYTES {
-            self.bytes += list.bytes;
-            self.lists.insert(name, (Instant::now(), list.clone()));
-        }
+        self.bytes += list.bytes;
+        self.lists.insert(
+            name,
+            KeptEntry {
+                inserted: now,
+                last_used: now,
+                list: list.clone(),
+            },
+        );
     }
 
     fn remove(&mut self, name: &str) {
-        if let Some((_, list)) = self.lists.remove(name) {
-            self.bytes -= list.bytes;
+        if let Some(entry) = self.lists.remove(name) {
+            self.bytes -= entry.list.bytes;
         }
+    }
+}
+
+impl PackageCache {
+    fn new(max_bytes: usize) -> Self {
+        Self {
+            state: Mutex::new(Kept::new(max_bytes)),
+        }
+    }
+
+    async fn get_or_load<F>(
+        self: &Arc<Self>,
+        name: &str,
+        fetch: impl FnOnce() -> F,
+    ) -> Result<Arc<PackageList>>
+    where
+        F: Future<Output = Result<PackageList>> + Send + 'static,
+    {
+        let shared = {
+            let mut kept = lock(&self.state);
+            let now = Instant::now();
+            if let Some(list) = kept.get(name, now) {
+                return Ok(list);
+            }
+            if let Some(pending) = kept.inflight.get(name) {
+                pending.clone()
+            } else {
+                let cache = Arc::clone(self);
+                let key = name.to_string();
+                let fut = fetch();
+                let shared = async move {
+                    let outcome = fut.await;
+                    let mut kept = lock(&cache.state);
+                    kept.inflight.remove(&key);
+                    match outcome {
+                        Ok(list) => {
+                            let list = Arc::new(list);
+                            kept.keep(key, &list, Instant::now());
+                            Ok(list)
+                        }
+                        Err(e) => Err(Arc::<str>::from(format!("{e:#}"))),
+                    }
+                }
+                .boxed()
+                .shared();
+                kept.inflight.insert(name.to_string(), shared.clone());
+                tokio::spawn(shared.clone());
+                shared
+            }
+        };
+        shared.await.map_err(|e| anyhow!("{e}"))
     }
 }
 
@@ -130,53 +230,53 @@ struct Loader {
 }
 
 async fn load_list(loader: &Loader, name: &str) -> Result<Arc<PackageList>> {
-    let origin = &loader.origin;
-    if let Some(list) = lock(&KEPT).get(name) {
-        return Ok(list);
-    }
-    let request = WebRequest {
-        method: "GET".to_string(),
-        url: format!("https://registry.npmjs.org/{}", name.replace('/', "%2f")),
-        headers: vec![("Accept".to_string(), SHORT_LIST.to_string())],
-        body: Vec::new(),
-    };
-    let mut request = build_http_request(&request)?.accepting_gzip();
-    request.read_timeout = LIST_TIMEOUT;
-    let lookup = origin.dns_cache.resolve(&request.host, request.port);
-    let addrs = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await??;
-    check_allowed_addrs(&addrs, &origin.config.egress_policy)?;
-    let place = LOADING.acquire().await?;
-    let raw = origin
-        .upstream
-        .fetch(&request, &addrs, MAX_LIST_BYTES)
-        .await?;
-    let head = Head::parse(&raw).context("not HTTP")?;
-    ensure!(head.status() == Some(200), "status {:?}", head.status());
-    let is_packed = head.header("content-encoding").is_some();
-    let start = head.body_start();
-    let turn = UNPACKING.acquire().await?;
-    let read = loader.read.clone();
-    let list = loader.share.run(move || -> Result<PackageList> {
-        // Held by the work itself, which goes on even if the search is given up.
-        let _held = (place, turn);
-        let mut unpacked = Vec::new();
-        let json = if is_packed {
-            let reader = flate2::read::MultiGzDecoder::new(&raw[start..]);
-            reader.take(MAX_UNPACKED_BYTES).read_to_end(&mut unpacked)?;
-            &unpacked[..]
-        } else {
-            &raw[start..]
+    let loader = loader.clone();
+    let package = name.to_string();
+    KEPT.get_or_load(name, move || async move {
+        let origin = &loader.origin;
+        let request = WebRequest {
+            method: "GET".to_string(),
+            url: format!("https://registry.npmjs.org/{}", package.replace('/', "%2f")),
+            headers: vec![("Accept".to_string(), SHORT_LIST.to_string())],
+            body: Vec::new(),
         };
-        read.fetch_add(json.len(), Ordering::Relaxed);
-        ensure!(
-            (json.len() as u64) < MAX_UNPACKED_BYTES,
-            "the list is too long"
-        );
-        Ok(PackageList::read(json)?)
-    });
-    let list = Arc::new(list.await.context("reading the list failed")??);
-    lock(&KEPT).keep(name.to_string(), &list);
-    Ok(list)
+        let mut request = build_http_request(&request)?.accepting_gzip();
+        request.read_timeout = LIST_TIMEOUT;
+        let lookup = origin.dns_cache.resolve(&request.host, request.port);
+        let addrs = tokio::time::timeout(LOOKUP_TIMEOUT, lookup).await??;
+        check_allowed_addrs(&addrs, &origin.config.egress_policy)?;
+        let place = LOADING.acquire().await?;
+        let raw = origin
+            .upstream
+            .fetch(&request, &addrs, MAX_LIST_BYTES)
+            .await?;
+        let head = Head::parse(&raw).context("not HTTP")?;
+        ensure!(head.status() == Some(200), "status {:?}", head.status());
+        let is_packed = head.header("content-encoding").is_some();
+        let start = head.body_start();
+        let turn = UNPACKING.acquire().await?;
+        let read = loader.read.clone();
+        let list = loader.share.run(move || -> Result<PackageList> {
+            // Held by the work itself, which goes on even if the search is given up.
+            let _held = (place, turn);
+            let mut unpacked = Vec::new();
+            let json = if is_packed {
+                let reader = flate2::read::MultiGzDecoder::new(&raw[start..]);
+                reader.take(MAX_UNPACKED_BYTES).read_to_end(&mut unpacked)?;
+                &unpacked[..]
+            } else {
+                &raw[start..]
+            };
+            read.fetch_add(json.len(), Ordering::Relaxed);
+            ensure!(
+                (json.len() as u64) < MAX_UNPACKED_BYTES,
+                "the list is too long"
+            );
+            Ok(PackageList::read(json)?)
+        });
+        list.await.context("reading the list failed")?
+    })
+    .await
 }
 
 async fn search(

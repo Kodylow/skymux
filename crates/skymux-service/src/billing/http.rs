@@ -1,8 +1,10 @@
 use super::checkout::{is_checkout_session_id, CheckoutError, SessionOutcome};
 use super::code::{hash_anon_code, is_valid_anon_code_format};
+use super::ledger::AnonAccountRecord;
 use super::state::BillingService;
 use super::webhook::WebhookError;
 use serde_json::{json, Value};
+use std::sync::Arc;
 use tracing::warn;
 
 const LANDING_HTML: &str = include_str!("../landing.html");
@@ -39,7 +41,7 @@ pub fn is_billing_path(path: &str) -> bool {
 
 /// Handles any billing HTTP request and returns `(status_line, content_type, body_bytes)`.
 pub async fn handle_billing_request(
-    billing: &BillingService,
+    billing: &Arc<BillingService>,
     peer_ip: std::net::IpAddr,
     method: &str,
     path: &str,
@@ -346,7 +348,7 @@ async fn cancel(billing: &BillingService, request: &Value) -> ApiResponse {
     }
 }
 
-async fn status(billing: &BillingService, headers: &[(String, String)]) -> ApiResponse {
+async fn status(billing: &Arc<BillingService>, headers: &[(String, String)]) -> ApiResponse {
     let code = header(headers, "x-skymux-account")
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -354,26 +356,29 @@ async fn status(billing: &BillingService, headers: &[(String, String)]) -> ApiRe
         return error("400 Bad Request", "Provide the X-SkyMux-Account header");
     };
     let anon_id_hash = hash_anon_code(code);
-    match billing.account(&anon_id_hash).await {
-        Ok(record) => {
-            let active = record.is_active();
-            (
-                "200 OK",
-                json!({
-                    "ok": true,
-                    "active": active,
-                    "plan_tier": if active { record.plan_tier.as_str() } else { "free" },
-                    "active_until_unix": record.active_until_unix,
-                    "anon_id_prefix": &anon_id_hash[..12],
-                    "zero_pii": true,
-                }),
-            )
+    let record = if is_valid_anon_code_format(code) {
+        match billing.account(&anon_id_hash).await {
+            Ok(record) => record,
+            Err(e) => {
+                warn!(error = %e, "could not read a pass");
+                return error("503 Service Unavailable", TRY_AGAIN);
+            }
         }
-        Err(e) => {
-            warn!(error = %e, "could not read a pass");
-            error("503 Service Unavailable", TRY_AGAIN)
-        }
-    }
+    } else {
+        AnonAccountRecord::free(&anon_id_hash)
+    };
+    let active = record.is_active();
+    (
+        "200 OK",
+        json!({
+            "ok": true,
+            "active": active,
+            "plan_tier": if active { record.plan_tier.as_str() } else { "free" },
+            "active_until_unix": record.active_until_unix,
+            "anon_id_prefix": &anon_id_hash[..12],
+            "zero_pii": true,
+        }),
+    )
 }
 
 async fn webhook(

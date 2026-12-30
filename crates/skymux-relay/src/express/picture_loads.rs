@@ -1,7 +1,7 @@
 //! Loads the pictures of a page, several at once, so that those which get no answer do not hold up
 //! the others.
 
-use super::images::{self, Shrunk};
+use super::images::{self, Preview, Shrunk};
 use super::loader::Loader;
 use crate::places::{Place, Places};
 use futures_util::future::BoxFuture;
@@ -67,6 +67,7 @@ impl<T: Send + 'static> PictureLoads<T> {
     pub(super) fn new(
         pictures: impl IntoIterator<Item = (usize, Url)>,
         loader: Loader,
+        preview: Preview,
         finish: impl Fn(usize, Shrunk) -> T + Send + Sync + 'static,
     ) -> Self {
         let finish = Arc::new(finish);
@@ -80,7 +81,7 @@ impl<T: Send + 'static> PictureLoads<T> {
                     let content_type = resp.header("content-type").to_ascii_lowercase();
                     Some(finish(
                         i,
-                        images::shrink(&content_type, resp.into_picture()?)?,
+                        images::shrink(&content_type, resp.into_picture()?, preview)?,
                     ))
                 })
                 .await?

@@ -5,7 +5,6 @@ use ring::hmac;
 use rustls_pki_types::ServerName;
 use skymux_net::{constant_time_eq, Head};
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -72,7 +71,7 @@ impl StripeApi {
         match self {
             Self::Live => fetch_stripe_credentials().await,
             #[cfg(test)]
-            Self::Fake(fake) => Ok(fake.credentials.clone()),
+            Self::Fake(fake) => Ok(fake.credentials()),
         }
     }
 
@@ -189,8 +188,7 @@ async fn https_request(
         let tcp = TcpStream::connect((host, 443))
             .await
             .with_context(|| format!("TCP connect to {host}:443 failed"))?;
-        let tls_cfg = Arc::new(public_tls::client_config());
-        let connector = TlsConnector::from(tls_cfg);
+        let connector = TlsConnector::from(public_tls::client_config());
         let server_name = ServerName::try_from(host.to_string())
             .map_err(|_| anyhow!("invalid TLS hostname: {host}"))?;
         let mut tls = connector
@@ -429,10 +427,10 @@ pub(crate) async fn fetch_active_skymux_plans(
     stripe: &StripeApi,
     secret_key: &str,
 ) -> Result<Vec<StripePlanPrice>> {
-    let products = stripe.plan_products(secret_key).await?;
-    let prices = stripe
-        .list_all(secret_key, "/v1/prices?active=true&limit=100")
-        .await?;
+    let (products, prices) = tokio::try_join!(
+        stripe.plan_products(secret_key),
+        stripe.list_all(secret_key, "/v1/prices?active=true&limit=100"),
+    )?;
     let products_by_id: HashMap<&str, &serde_json::Value> = products
         .iter()
         .filter_map(|p| Some((p.get("id")?.as_str()?, p)))

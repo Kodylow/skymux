@@ -56,13 +56,20 @@ impl Image {
     }
 }
 
+/// Whether to also encode a small blurry preview alongside the full image.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Preview {
+    Include,
+    Skip,
+}
+
 pub(super) struct Shrunk {
     pub(super) preview: Option<Image>,
     pub(super) full: Image,
 }
 
 /// `None` when the image cannot be used.
-pub(super) fn shrink(content_type: &str, body: Bytes) -> Option<Shrunk> {
+pub(super) fn shrink(content_type: &str, body: Bytes, want_preview: Preview) -> Option<Shrunk> {
     if content_type.starts_with("image/svg") {
         let full = Image {
             mime: "image/svg+xml",
@@ -103,12 +110,15 @@ pub(super) fn shrink(content_type: &str, body: Bytes) -> Option<Shrunk> {
     } else {
         image(mime, body)
     };
-    let preview = encode(&fit(fitted, PREVIEW_WIDTH), PREVIEW_QUALITY)?;
-    let is_worth_it = preview.len() * PREVIEW_GAIN <= full.body.len();
-    Some(Shrunk {
-        preview: is_worth_it.then(|| image("image/webp", preview)),
-        full,
-    })
+    let preview = match want_preview {
+        Preview::Include => {
+            let preview = encode(&fit(fitted, PREVIEW_WIDTH), PREVIEW_QUALITY)?;
+            let is_worth_it = preview.len() * PREVIEW_GAIN <= full.body.len();
+            is_worth_it.then(|| image("image/webp", preview))
+        }
+        Preview::Skip => None,
+    };
+    Some(Shrunk { preview, full })
 }
 
 fn fit(img: DynamicImage, max_width: u32) -> DynamicImage {
@@ -147,7 +157,7 @@ mod tests {
     #[test]
     fn large_images_become_small_and_keep_their_layout_width() {
         let original = png(1200, 300);
-        let sent = shrink("image/png", original.clone()).unwrap();
+        let sent = shrink("image/png", original.clone(), Preview::Include).unwrap();
         let size = |image: &Image| {
             assert_eq!((image.mime, image.width), ("image/webp", Some(1200)));
             let image = image::load_from_memory(&image.body).unwrap();
@@ -156,6 +166,10 @@ mod tests {
         assert!(sent.full.body.len() * 4 < original.len());
         assert_eq!(size(&sent.full), (640, 160));
         assert_eq!(size(&sent.preview.unwrap()), (160, 40));
+
+        let without_preview = shrink("image/png", original, Preview::Skip).unwrap();
+        assert!(without_preview.preview.is_none());
+        assert_eq!(without_preview.full.body, sent.full.body);
     }
 
     #[test]
@@ -170,7 +184,7 @@ mod tests {
         });
         let mut out = Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        let sent = shrink("image/png", out.into_inner().into()).unwrap();
+        let sent = shrink("image/png", out.into_inner().into(), Preview::Include).unwrap();
         let sent = image::load_from_memory(&sent.full.body).unwrap().to_rgba8();
         assert_eq!(
             (sent.get_pixel(20, 20)[3], sent.get_pixel(280, 20)[3]),
@@ -181,11 +195,21 @@ mod tests {
     #[test]
     fn small_and_broken_images() {
         let icon = png(8, 8);
-        let sent = shrink("image/png", icon.clone()).unwrap();
+        let sent = shrink("image/png", icon.clone(), Preview::Include).unwrap();
         assert!(sent.full.body == icon && sent.preview.is_none());
-        assert!(shrink("image/png", Bytes::from_static(b"not an image")).is_none());
-        assert!(shrink("image/png", png(1200, 300).slice(..5000)).is_none());
-        assert!(shrink("image/png", png(MAX_SIDE + 1, 1)).is_none());
-        assert!(shrink("image/svg+xml", vec![b' '; MAX_SVG_BYTES + 1].into()).is_none());
+        assert!(shrink(
+            "image/png",
+            Bytes::from_static(b"not an image"),
+            Preview::Include
+        )
+        .is_none());
+        assert!(shrink("image/png", png(1200, 300).slice(..5000), Preview::Include).is_none());
+        assert!(shrink("image/png", png(MAX_SIDE + 1, 1), Preview::Include).is_none());
+        assert!(shrink(
+            "image/svg+xml",
+            vec![b' '; MAX_SVG_BYTES + 1].into(),
+            Preview::Include
+        )
+        .is_none());
     }
 }

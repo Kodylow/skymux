@@ -141,6 +141,14 @@ fn subscription_access_end(sub: &Value) -> Result<i64> {
 impl BillingService {
     /// List active SkyMux plans directly from Stripe (idempotently seeding both plans if absent).
     pub async fn list_or_seed_plans(&self, force_refresh: bool) -> Result<Vec<StripePlanPrice>> {
+        self.list_or_seed_plans_with(force_refresh, None).await
+    }
+
+    async fn list_or_seed_plans_with(
+        &self,
+        force_refresh: bool,
+        creds: Option<&StripeCredentials>,
+    ) -> Result<Vec<StripePlanPrice>> {
         let now = now_unix_secs();
         if !force_refresh {
             let cache = self.plans_cache.lock().await;
@@ -162,7 +170,14 @@ impl BillingService {
             }
         }
 
-        let creds = self.stripe.credentials().await?;
+        let fetched_creds;
+        let creds = match creds {
+            Some(creds) => creds,
+            None => {
+                fetched_creds = self.stripe.credentials().await?;
+                &fetched_creds
+            }
+        };
         let mut plans = fetch_active_skymux_plans(&self.stripe, &creds.secret_key).await?;
         let missing: Vec<&SeedPlan> = SEED_PLANS
             .iter()
@@ -250,7 +265,7 @@ impl BillingService {
             return Err(CheckoutError::AlreadySubscribed);
         }
 
-        let plans = self.list_or_seed_plans(false).await?;
+        let plans = self.list_or_seed_plans_with(false, Some(&creds)).await?;
         let plan = plans
             .iter()
             .find(|p| p.plan_tier == plan_tier)
@@ -300,10 +315,14 @@ impl BillingService {
         let creds = self.stripe.credentials().await?;
         let path = format!("/v1/checkout/sessions/{session_id}");
         let session = self.stripe.get(&creds.secret_key, &path).await?;
-        self.apply_checkout_session(&session).await
+        self.apply_checkout_session(&session, &creds).await
     }
 
-    pub(crate) async fn apply_checkout_session(&self, session: &Value) -> Result<SessionOutcome> {
+    pub(crate) async fn apply_checkout_session(
+        &self,
+        session: &Value,
+        creds: &StripeCredentials,
+    ) -> Result<SessionOutcome> {
         let metadata = |key: &str| session.get("metadata")?.get(key)?.as_str();
         let (Some(anon_id_hash), Some(plan_tier)) = (
             metadata("anon_id_hash").filter(|h| is_valid_sha256_hex(h)),
@@ -316,7 +335,7 @@ impl BillingService {
             return Ok(SessionOutcome::NotPaidYet);
         }
         if let Some(subscription_id) = id_of(session.get("subscription")) {
-            return self.sync_subscription(subscription_id).await;
+            return self.sync_subscription(subscription_id, creds).await;
         }
 
         let hours: i64 = metadata("duration_hours")
@@ -339,11 +358,14 @@ impl BillingService {
 
     /// Copies a subscription's current state from Stripe. Reading it fresh, instead of trusting
     /// the event, keeps late or out-of-order webhooks from undoing newer ones.
-    pub(crate) async fn sync_subscription(&self, subscription_id: &str) -> Result<SessionOutcome> {
+    pub(crate) async fn sync_subscription(
+        &self,
+        subscription_id: &str,
+        creds: &StripeCredentials,
+    ) -> Result<SessionOutcome> {
         if !is_stripe_id(subscription_id, "sub_") {
             return Err(anyhow!("invalid Stripe subscription id"));
         }
-        let creds = self.stripe.credentials().await?;
         let path = format!("/v1/subscriptions/{subscription_id}");
         let sub = self.stripe.get(&creds.secret_key, &path).await?;
         let metadata = |key: &str| sub.get("metadata")?.get(key)?.as_str();

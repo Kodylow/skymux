@@ -236,7 +236,7 @@ async fn fetch(url: &str) -> Result<Bytes> {
         let (host, path) = rest.split_once('/').context("address has no path")?;
         let tcp = TcpStream::connect((host, 443)).await?;
         let name = ServerName::try_from(host.to_string())?;
-        let mut tls = TlsConnector::from(Arc::new(public_tls::client_config()))
+        let mut tls = TlsConnector::from(public_tls::client_config())
             .connect(name, tcp)
             .await?;
         match get(&mut tls, host, path).await? {
