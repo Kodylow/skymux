@@ -30,6 +30,9 @@ pub(crate) struct FixArgs {
     /// The frequency of the Wi-Fi channel, from the Mac app as well
     #[arg(long, hide = true)]
     pub(crate) frequency_mhz: Option<u32>,
+    /// Rich Wi-Fi radio info as JSON, from the Mac app
+    #[arg(long, hide = true)]
+    pub(crate) radio_json: Option<String>,
     /// Print the results as JSON
     #[arg(long)]
     pub(crate) json: bool,

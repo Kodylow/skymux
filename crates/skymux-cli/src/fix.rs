@@ -48,6 +48,9 @@ pub(crate) async fn run_fix(args: &FixArgs) -> Result<()> {
 
     let mut exam = Exam::new(Device::detect());
     let radio = &mut exam.device.radio;
+    if let Some(raw) = args.radio_json.as_deref() {
+        *radio = serde_json::from_str(raw).context("invalid --radio-json")?;
+    }
     radio.signal_dbm = args.signal_dbm.or(radio.signal_dbm);
     radio.frequency_mhz = args.frequency_mhz.or(radio.frequency_mhz);
     exam.site = args.website.as_deref().map(host_of).transpose()?;
@@ -150,6 +153,9 @@ fn describe(stage: Stage) -> &'static str {
 }
 
 fn print_verdict(verdict: &Verdict) {
+    if let Some(summary) = verdict.network_summary.as_deref() {
+        println!("Network: {summary}");
+    }
     if !verdict.is_complete() {
         println!("This network blocks part of the check, so there may be causes it can't see.");
     } else if verdict.findings.is_empty() {
@@ -170,7 +176,10 @@ fn print_verdict(verdict: &Verdict) {
                 finding.page_seconds
             );
         }
-        println!("  What you can do: {}", advice.you);
+        println!(
+            "  What you can do: {}",
+            finding.cause.personalized_you(&verdict.radio)
+        );
     }
     let ms =
         |value: Option<f64>| value.map_or("not measured".to_string(), |v| format!("{v:.0} ms"));

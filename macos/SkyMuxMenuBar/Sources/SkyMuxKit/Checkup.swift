@@ -33,6 +33,7 @@ public struct Checkup: Equatable, Sendable, Decodable {
     public let busyMs: Double?
     public let downloadMbps: Double?
     public let uploadMbps: Double?
+    public let networkSummary: String?
 
     public init?(json: Data) {
         let decoder = JSONDecoder()

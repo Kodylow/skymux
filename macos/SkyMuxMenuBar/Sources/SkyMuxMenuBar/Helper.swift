@@ -182,7 +182,10 @@ final class Helper {
         process.executableURL = executable
         let radio = Self.radio()
         process.arguments = HelperLaunch.fixArguments(
-            server: server, signal: radio.signal, megahertz: radio.megahertz
+            server: server,
+            signal: radio.signalDbm,
+            megahertz: radio.frequencyMhz,
+            radioJson: radio.jsonString
         )
         process.environment = Self.environment(secret: secret)
         process.standardOutput = output
@@ -206,22 +209,56 @@ final class Helper {
         return Checkup(json: answer)
     }
 
-    /// What the Wi-Fi radio says. Empty without Wi-Fi.
-    private static func radio() -> (signal: Int?, megahertz: Int?) {
-        guard let wifi = CWWiFiClient.shared().interface(), let channel = wifi.wlanChannel() else {
-            return (nil, nil)
+    /// What the Wi-Fi radio says via CoreWLAN. Empty without Wi-Fi.
+    static func radio() -> RadioSnapshot {
+        let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        guard let wifi = CWWiFiClient.shared().interface(), let ch = wifi.wlanChannel() else {
+            return RadioSnapshot(powerSave: lowPower)
         }
-        let signal = wifi.rssiValue()
-        // Only the band matters, so any channel in it will do.
+        let rawRssi = wifi.rssiValue()
+        let rawNoise = wifi.noiseMeasurement()
+        let signal = rawRssi == 0 ? nil : rawRssi
+        let noise = rawNoise == 0 ? nil : rawNoise
+        let channelNumber = ch.channelNumber > 0 ? ch.channelNumber : nil
         let megahertz: Int?
-        switch channel.channelBand {
-        case .band2GHz: megahertz = 2437
-        case .band5GHz: megahertz = 5180
-        case .band6GHz: megahertz = 5955
-        default: megahertz = nil
+        switch ch.channelBand {
+        case .band2GHz:
+            megahertz = channelNumber.map { $0 == 14 ? 2484 : 2407 + $0 * 5 } ?? 2437
+        case .band5GHz:
+            megahertz = channelNumber.map { 5000 + $0 * 5 } ?? 5180
+        case .band6GHz:
+            megahertz = channelNumber.map { 5950 + $0 * 5 } ?? 5955
+        default:
+            megahertz = nil
         }
-        // 0 means that there is no reading.
-        return (signal == 0 ? nil : signal, megahertz)
+        let widthMhz: Int?
+        switch ch.channelWidth {
+        case .width20MHz: widthMhz = 20
+        case .width40MHz: widthMhz = 40
+        case .width80MHz: widthMhz = 80
+        case .width160MHz: widthMhz = 160
+        default: widthMhz = nil
+        }
+        let tx = wifi.transmitRate()
+        let txMbps = tx > 0 ? Int(tx.rounded()) : nil
+        let standard: Int?
+        switch wifi.activePHYMode() {
+        case .mode11n: standard = 4
+        case .mode11ac: standard = 5
+        case .mode11ax: standard = 6
+        default: standard = nil
+        }
+        return RadioSnapshot(
+            signalDbm: signal,
+            noiseDbm: noise,
+            frequencyMhz: megahertz,
+            txMbps: txMbps,
+            channel: channelNumber,
+            channelWidthMhz: widthMhz,
+            wifiStandard: standard,
+            bssidOui: RadioSnapshot.extractOui(from: wifi.bssid()),
+            powerSave: lowPower
+        )
     }
 
     func stopCheckUp() { checkup?.terminate() }

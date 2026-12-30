@@ -11,6 +11,9 @@ struct FixPage: View {
 
     var body: some View {
         SubPage(title: "Fix slow internet", back: { model.page = .main }) {
+            if let live = Helper.radio().summary {
+                sentence(live).font(.callout).foregroundStyle(SkyColor.inkMuted)
+            }
             switch model.checkup {
             case .idle:
                 sentence("Finds the cause, then tries a fix. Takes about half a minute and up to 60 MB.")
@@ -31,6 +34,9 @@ struct FixPage: View {
     }
 
     @ViewBuilder private func result(_ found: Checkup, before: Double?) -> some View {
+        if let network = found.networkSummary {
+            sentence(network).font(.callout).foregroundStyle(SkyColor.inkMuted)
+        }
         if let summary = found.summary { sentence(summary) }
         ForEach(Array(found.findings.enumerated()), id: \.offset) { _, part in
             VStack(alignment: .leading, spacing: 4) {

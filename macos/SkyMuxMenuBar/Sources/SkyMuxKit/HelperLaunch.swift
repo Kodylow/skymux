@@ -77,11 +77,20 @@ public enum HelperLaunch {
         ]
     }
 
-    /// The signal in dBm and the frequency tell a weak signal from crowded Wi-Fi.
-    public static func fixArguments(server: String?, signal: Int? = nil, megahertz: Int? = nil) -> [String] {
+    /// The signal in dBm, frequency, or rich radio JSON tell a weak signal from crowded Wi-Fi.
+    public static func fixArguments(
+        server: String?,
+        signal: Int? = nil,
+        megahertz: Int? = nil,
+        radioJson: String? = nil
+    ) -> [String] {
         var arguments = ["fix", "--json"]
-        if let signal { arguments.append("--signal-dbm=\(signal)") }
-        if let megahertz { arguments.append("--frequency-mhz=\(megahertz)") }
+        if let radioJson {
+            arguments.append("--radio-json=\(radioJson)")
+        } else {
+            if let signal { arguments.append("--signal-dbm=\(signal)") }
+            if let megahertz { arguments.append("--frequency-mhz=\(megahertz)") }
+        }
         return arguments + (server.map { ["--relay", $0] } ?? [])
     }
 

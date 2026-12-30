@@ -17,6 +17,18 @@ pub enum Cause {
     WeakSignal,
     /// The Wi-Fi uses 2.4 GHz, which is slow and shared with many neighbors.
     SlowBand,
+    /// The device is on 2.4 GHz even though the same router offers 5 or 6 GHz nearby.
+    BetterBandAvailable,
+    /// The device is stuck on a distant access point while a stronger one for the same network is nearby.
+    StickyAccessPoint,
+    /// The device receives from the router well, but struggles to transmit back.
+    WeakUploadLink,
+    /// Neighboring networks are saturating the same Wi-Fi channel.
+    CrowdedChannel,
+    /// Active Bluetooth on 2.4 GHz is adding Wi-Fi jitter.
+    BluetoothInterference,
+    /// Device battery saver or low-power mode is holding back the Wi-Fi radio.
+    LowPowerMode,
     /// Other devices keep the Wi-Fi busy. The signal is good and the band is fast.
     CrowdedWifi,
     /// Downloads or uploads fill a long queue at the router, and everything else waits in it.

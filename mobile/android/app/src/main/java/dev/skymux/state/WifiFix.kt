@@ -29,6 +29,7 @@ internal data class FixResult(
     val busyMs: Double?,
     val downloadMbps: Double?,
     val uploadMbps: Double?,
+    val networkSummary: String?,
 ) {
     enum class Fix(val key: String) {
         BOOST("turn_on_boost"),
@@ -54,6 +55,7 @@ internal data class FixResult(
                 busyMs = json.number("busy_ms"),
                 downloadMbps = json.number("download_mbps"),
                 uploadMbps = json.number("upload_mbps"),
+                networkSummary = json.text("network_summary"),
             )
         } catch (_: JSONException) {
             null
@@ -160,13 +162,8 @@ internal object WifiFix : LongTask<WifiFix.State>(State.Ready) {
         val names = link?.takeUnless(RealNetwork::hasPrivateDns)?.dnsServers.orEmpty()
             .filterNot { it.isLinkLocalAddress }
         put("name_servers", JSONArray(names.map { it.hostAddress }))
-        RealNetwork.wifi(context)?.let { wifi ->
-            val radio = JSONObject()
-            // Android answers with these when it doesn't know.
-            if (wifi.rssi in -120..-1) radio.put("signal_dbm", wifi.rssi)
-            if (wifi.frequency > 0) radio.put("frequency_mhz", wifi.frequency)
-            put("wifi", radio)
-        }
+        val radio = WifiScanner.read(context).toRadioJson()
+        if (radio.length() > 0) put("wifi", radio)
         // A damaged server setup must not keep anyone from checking their Wi-Fi.
         val server = try {
             CredentialStore(context).loadConfig()?.also { CredentialStore.validateForVpnStart(it) }

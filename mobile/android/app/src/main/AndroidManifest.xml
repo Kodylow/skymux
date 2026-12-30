@@ -3,6 +3,10 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+    <!-- Strictly opt-in: only requested when the user taps Scan nearby Wi-Fi in Spot Finder for channel crowding, sticky AP, and 802.11mc RTT distance. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <!-- Lets SkyMux ask for mobile data beside Wi-Fi, once the person turned that on. -->
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -56,6 +60,7 @@
         <activity android:name=".screens.ConsentActivity" android:exported="false" />
         <activity android:name=".screens.DetailsActivity" android:exported="false" />
         <activity android:name=".screens.FixActivity" android:exported="false" />
+        <activity android:name=".screens.SpotFinderActivity" android:exported="false" />
         <activity android:name=".screens.PhoneTestActivity" android:exported="false" android:launchMode="singleTop" />
         <activity android:name=".screens.RecordActivity" android:exported="false" />
         <activity android:name=".screens.ExpressActivity" android:exported="true" android:label="@string/express_share">

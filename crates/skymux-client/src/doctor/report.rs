@@ -24,6 +24,9 @@ pub struct Report {
     pub page_without: Option<f64>,
     pub page_with: Option<f64>,
     pub is_better: bool,
+    /// Plain-language identification of this Wi-Fi and network environment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_summary: Option<String>,
 }
 
 /// A part of the connection that is to blame.
@@ -34,7 +37,7 @@ pub struct Part {
     pub title: &'static str,
     pub explanation: &'static str,
     /// What only the person can do.
-    pub you: &'static str,
+    pub you: String,
 }
 
 impl Report {
@@ -46,7 +49,7 @@ impl Report {
                 page_seconds: finding.page_seconds,
                 title: advice.title,
                 explanation: advice.explanation,
-                you: advice.you,
+                you: finding.cause.personalized_you(&verdict.radio),
             }
         });
         Self {
@@ -63,6 +66,7 @@ impl Report {
             page_without: treatment.map(|t| t.page.without),
             page_with: treatment.and_then(|t| t.page.with),
             is_better: treatment.is_some_and(|t| t.page.is_better()),
+            network_summary: verdict.network_summary.clone(),
         }
     }
 }
