@@ -88,6 +88,7 @@ async function api(path, opts = {}) {
     return { status: r.status, ...await r.json() };
   } finally { clearTimeout(t); }
 }
+const post = (path, body) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
 function note(kind, text) {
   const n = $('note');
   n.className = 'msg ' + kind;
@@ -113,23 +114,37 @@ async function check(typed) {
 }
 const openLink = c => /Android/.test(navigator.userAgent) ? 'skymux://activate?code=' + encodeURIComponent(c) : '';
 
+let opening = false;
 for (const b of document.querySelectorAll('[data-tier]')) {
+  const key = 'skymux_checkout_' + b.dataset.tier;
+  let attempt;
+  try { attempt = sessionStorage.getItem(key); } catch {}
   const label = b.textContent;
-  const reset = () => { b.textContent = label; b.removeAttribute('aria-busy'); };
+  const reset = () => { opening = false; b.textContent = label; b.removeAttribute('aria-busy'); };
   addEventListener('pageshow', reset);
   b.onclick = async () => {
-    if (b.getAttribute('aria-busy')) return;
+    if (opening) return;
+    opening = true;
     b.setAttribute('aria-busy', 'true');
     b.textContent = 'Opening checkout…';
     $('note').hidden = true;
     try {
-      const body = { plan_tier: b.dataset.tier };
-      if (okCode(code)) body.account_code = code;
-      const d = await api('checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      if (!okCode(code)) {
+        const account = await post('anon-account');
+        if (!account.ok || !okCode(account.account_code)) throw 0;
+        save(code = account.account_code);
+      }
+      if (!attempt) {
+        attempt = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+        try { sessionStorage.setItem(key, attempt); } catch {}
+      }
+      const body = { plan_tier: b.dataset.tier, account_code: code, attempt_id: attempt };
+      const d = await post('checkout', body);
       const why = { 409: 'This pass code already has Monthly.', 503: 'Passes are not on sale now. You were not charged.' }[d.status];
       if (why) { reset(); return note('warn', why); }
       if (!d.ok || !d.url) throw 0;
-      if (d.account_code) save(code = d.account_code);
+      attempt = null;
+      try { sessionStorage.removeItem(key); } catch {}
       location.href = d.url;
     } catch {
       reset();
@@ -174,7 +189,7 @@ function offerCancel(c, until) {
     b.setAttribute('aria-busy', 'true');
     b.textContent = 'Canceling…';
     try {
-      const d = await api('cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ account_code: c }) });
+      const d = await post('cancel', { account_code: c });
       if (!d.canceled) throw 0;
       says.textContent = canceled(until);
       save(until, 'canceled');

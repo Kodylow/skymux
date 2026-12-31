@@ -10,7 +10,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[path = "checkout_tests.rs"]
+mod checkout_tests;
+
 const WEBHOOK_SECRET: &str = "whsec_fake";
+const ATTEMPT: &str = "0123456789abcdef0123456789abcdef";
 const DAY: i64 = 86_400;
 
 /// Path and form fields of one POST.
@@ -33,6 +37,7 @@ pub(crate) struct FakeStripe {
     /// Responses to GET, by path. A missing path fails like an unreachable Stripe.
     objects: Arc<Mutex<HashMap<String, Value>>>,
     get_hook: GetHooks,
+    sessions: Mutex<HashMap<String, usize>>,
     posts: Arc<Mutex<Vec<Posted>>>,
 }
 
@@ -59,13 +64,30 @@ impl FakeStripe {
         Ok(val)
     }
 
-    pub(crate) fn post(&self, path: &str, form: &[(&str, &str)]) -> Result<Value> {
+    pub(crate) fn post(
+        &self,
+        path: &str,
+        form: &[(&str, &str)],
+        key: Option<&str>,
+    ) -> Result<Value> {
         let owned = form
             .iter()
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect();
-        self.posts.lock().unwrap().push((path.to_string(), owned));
-        Ok(json!({ "id": "cs_test_new", "url": "https://checkout.stripe.com/c/pay/cs_test_new" }))
+        let mut posts = self.posts.lock().unwrap();
+        posts.push((path.to_string(), owned));
+        let id = match key {
+            Some(key) => *self
+                .sessions
+                .lock()
+                .unwrap()
+                .entry(key.to_string())
+                .or_insert(posts.len()),
+            None => posts.len(),
+        };
+        Ok(
+            json!({ "id": format!("cs_test_{id}"), "url": format!("https://checkout.stripe.com/c/pay/cs_test_{id}") }),
+        )
     }
 }
 
@@ -96,6 +118,7 @@ impl Shop {
             credential_fetches: credential_fetches.clone(),
             objects: objects.clone(),
             get_hook: get_hook.clone(),
+            sessions: Mutex::default(),
             posts: posts.clone(),
         });
         let shop = Self {
@@ -340,7 +363,7 @@ async fn subscription_follows_stripe_and_ignores_stale_events() {
     about(shop.seconds_left(&code).await, 30 * DAY + 3600);
 
     // A second purchase on a subscribed code would buy nothing.
-    let buy = json!({ "account_code": code, "plan_tier": "flight_pass" });
+    let buy = json!({ "account_code": code, "attempt_id": ATTEMPT, "plan_tier": "flight_pass" });
     assert_eq!(shop.post("/api/billing/checkout", buy).await.0, "409");
 
     let (status, _) = shop
@@ -397,49 +420,6 @@ async fn other_products_on_the_account_are_accepted_and_ignored() {
 }
 
 #[tokio::test]
-async fn checkout_finds_plans_past_the_first_page_and_rejects_bad_requests() {
-    let shop = Shop::open();
-    let code = shop.code();
-    let (status, body) = shop
-        .post(
-            "/api/billing/checkout",
-            json!({ "account_code": code, "plan_tier": "flight_pass" }),
-        )
-        .await;
-    assert_eq!(status, "200", "{body}");
-    let posts = shop.posts.lock().unwrap().clone();
-    // One call: the plans were found, so no duplicate products were created.
-    assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].0, "/v1/checkout/sessions");
-    assert!(
-        !format!("{posts:?}").contains(&code),
-        "raw code sent to Stripe"
-    );
-
-    for (bad, expected) in [
-        (
-            json!({ "account_code": code, "plan_tier": "price_1c" }),
-            "400",
-        ),
-        (
-            json!({ "account_code": "SKYMUX-MYVACATION", "plan_tier": "flight_pass" }),
-            "400",
-        ),
-    ] {
-        assert_eq!(shop.post("/api/billing/checkout", bad).await.0, expected);
-    }
-    let (status, _) = shop
-        .call(
-            "POST",
-            "/api/stripe/webhook",
-            &[("stripe-signature", "t=-9223372036854775808,v1=00")],
-            b"{}",
-        )
-        .await;
-    assert_eq!(status, "400");
-}
-
-#[tokio::test]
 async fn each_billing_request_fetches_stripe_credentials_at_most_once() {
     let shop = Shop::open();
     let code = shop.code();
@@ -450,7 +430,7 @@ async fn each_billing_request_fetches_stripe_credentials_at_most_once() {
     let (status, _) = shop
         .post(
             "/api/billing/checkout",
-            json!({ "account_code": code, "plan_tier": "flight_pass" }),
+            json!({ "account_code": code, "attempt_id": ATTEMPT, "plan_tier": "flight_pass" }),
         )
         .await;
     assert_eq!(status, "200");

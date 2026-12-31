@@ -94,7 +94,11 @@ impl StripeApi {
         match self {
             Self::Live => stripe_request("POST", secret_key, path, form, idempotency_key).await,
             #[cfg(test)]
-            Self::Fake(fake) => fake.post(path, form),
+            Self::Fake(fake) => {
+                // Let concurrent checkouts reach Stripe before either receives a response.
+                tokio::task::yield_now().await;
+                fake.post(path, form, idempotency_key)
+            }
         }
     }
 

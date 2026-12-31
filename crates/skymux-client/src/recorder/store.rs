@@ -1,24 +1,42 @@
 //! Keeps recordings in a folder on this device, one readable JSON file each.
 
 use super::result::WifiRecord;
+use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Save `record` in `dir`, creating the folder if needed.
 pub fn save(dir: &Path, record: &WifiRecord) -> io::Result<PathBuf> {
     fs::create_dir_all(dir)?;
-    let path = dir.join(format!("wifi-{}.json", record.recorded_at));
-    // Written beside it first, so a flat battery never leaves half a record.
-    let unfinished = path.with_extension("part");
+    let bytes = serde_json::to_vec(record)?;
+    // Two recordings can start in one second. Only the same recording may replace itself.
+    let digest: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let path = dir.join(format!("wifi-{}-{digest}.json", record.recorded_at));
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&unfinished)?;
-    file.write_all(&serde_json::to_vec(record)?)?;
-    file.sync_all()?;
-    fs::rename(&unfinished, &path)?;
+    let (unfinished, mut file) = loop {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("wifi-{}-{id}.part", std::process::id()));
+        match options.open(&temp) {
+            Ok(file) => break (temp, file),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(error) = written.and_then(|()| fs::rename(&unfinished, &path)) {
+        let _ = fs::remove_file(unfinished);
+        return Err(error);
+    }
     Ok(path)
 }
 

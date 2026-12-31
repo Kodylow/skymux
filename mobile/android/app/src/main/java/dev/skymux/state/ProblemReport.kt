@@ -6,6 +6,7 @@ import dev.skymux.engine.VpnState
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.UUID
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -22,8 +23,14 @@ internal object ProblemReport : LongTask<ProblemReport.State>(State.Writing) {
     /** Reports always go to SkyMux, because the owner of a private server can't act on them. */
     private const val URL_TO = "https://${SkyMuxServer.HOST}/debug/report"
 
+    // A lost response must not turn Retry into a second report with new logs.
+    private var pending: Pair<String, JSONObject>? = null
+
     fun reset() {
-        if (state != State.Sending) set(State.Writing)
+        if (state != State.Sending) {
+            pending = null
+            set(State.Writing)
+        }
     }
 
     /** Reads the system log, so call it away from the main thread. */
@@ -46,7 +53,13 @@ internal object ProblemReport : LongTask<ProblemReport.State>(State.Writing) {
         val app = context.applicationContext
         run(during = State.Sending) {
             try {
-                State.Sent(post(build(app, note))).also { AppLogBuffer.clearLastCrash(app) }
+                val report = pending?.takeIf { it.first == note }?.second
+                    ?: build(app, note).put("submission_id", UUID.randomUUID().toString())
+                pending = note to report
+                State.Sent(post(report)).also {
+                    pending = null
+                    AppLogBuffer.clearLastCrash(app)
+                }
             } catch (e: IOException) {
                 AppLogBuffer.log("REPORT", "Sending failed: $e")
                 State.Failed

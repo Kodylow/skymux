@@ -7,8 +7,8 @@
 
 use crate::clock::now_unix_secs;
 use crate::db::{with_timeout, Database, SharedClient};
-use anyhow::{anyhow, Result};
-use ring::rand::SecureRandom;
+use anyhow::Result;
+use ring::digest::{digest, SHA256};
 use serde_json::json;
 use skymux_net::PerIpRateLimiter;
 use skymux_relay::{HttpRequest, HttpResponse};
@@ -148,7 +148,6 @@ enum Backend {
 }
 
 struct ReportStore {
-    rng: ring::rand::SystemRandom,
     rate_limiter: PerIpRateLimiter,
     backend: Backend,
 }
@@ -168,7 +167,6 @@ impl ReportStore {
             None => Backend::Memory(Mutex::default()),
         };
         Self {
-            rng: ring::rand::SystemRandom::new(),
             rate_limiter: PerIpRateLimiter::new(
                 MAX_PER_IP_PER_WINDOW,
                 RATE_WINDOW,
@@ -189,34 +187,41 @@ impl ReportStore {
     }
 
     async fn insert(&self, payload: serde_json::Value, received_unix_secs: i64) -> Result<String> {
-        let mut raw = [0u8; 4];
-        self.rng
-            .fill(&mut raw)
-            .map_err(|_| anyhow!("CSPRNG failed while generating a report id"))?;
-        let report_id = format!("BUG-{:08X}", u32::from_be_bytes(raw));
+        // Hash only the scrubbed JSON. Android includes a random submission ID so
+        // two independent reports with identical diagnostics still get separate references.
+        let encoded = payload.to_string();
+        let hash = digest(&SHA256, encoded.as_bytes());
+        let reference: String = hash.as_ref()[..16]
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        let report_id = format!("BUG-{reference}");
         match &self.backend {
             Backend::Postgres(pg) => {
                 with_timeout(async {
                     let query = format!(
-                        "INSERT INTO {} (report_id, received_at, payload) VALUES ($1, $2, $3)",
+                        "INSERT INTO {} (report_id, received_at, payload) VALUES ($1, $2, $3)
+                         ON CONFLICT (report_id) DO NOTHING",
                         pg.table
                     );
                     pg.client()
                         .await?
-                        .execute(
-                            &query,
-                            &[&report_id, &received_unix_secs, &payload.to_string()],
-                        )
+                        .execute(&query, &[&report_id, &received_unix_secs, &encoded])
                         .await?;
                     Ok(())
                 })
                 .await?;
             }
-            Backend::Memory(reports) => reports.lock().await.push_front(StoredReport {
-                report_id: report_id.clone(),
-                received_unix_secs,
-                payload,
-            }),
+            Backend::Memory(reports) => {
+                let mut reports = reports.lock().await;
+                if !reports.iter().any(|r| r.report_id == report_id) {
+                    reports.push_front(StoredReport {
+                        report_id: report_id.clone(),
+                        received_unix_secs,
+                        payload,
+                    });
+                }
+            }
         }
         // The report is safe by now, and the timer purges again.
         if let Err(e) = self.purge().await {
@@ -443,11 +448,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_report_retries_share_a_reference() {
+        let store = ReportStore::new(None);
+        check_retries(&store).await;
+    }
+
+    async fn check_retries(store: &ReportStore) {
+        let report = json!({"submission_id":"e418f0136cc6482fa0ded178a60cedcf","note":"slow"});
+        let (a, b) = tokio::join!(store.submit(report.clone()), store.submit(report));
+        let id = a.unwrap();
+        assert_eq!(id, b.unwrap());
+        let all = store.list_all().await.unwrap();
+        assert_eq!(all.iter().filter(|r| r.report_id == id).count(), 1);
+        let other = store
+            .submit(json!({"submission_id":"d418f0136cc6482fa0ded178a60cedcf","note":"slow"}))
+            .await
+            .unwrap();
+        assert_ne!(other, id);
+        assert!(store.delete(&other).await.unwrap());
+        assert!(store.delete(&id).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn reports_are_listed_newest_first_and_deleted_by_reference() {
         let store = ReportStore::new(None);
         let first = store.submit(note("first")).await.unwrap();
         let second = store.submit(note("second")).await.unwrap();
-        assert_eq!(first.len(), "BUG-".len() + 8);
+        assert_eq!(first.len(), "BUG-".len() + 32);
         assert_eq!(store.list(1).await.unwrap()[0].report_id, second);
 
         assert!(store.delete(&second).await.unwrap());
@@ -471,12 +498,15 @@ mod tests {
         assert!(store.list_all().await.unwrap().is_empty());
 
         store.insert(note("oldest"), now).await.unwrap();
-        for _ in 0..MAX_STORED {
-            store.insert(note("newer"), now).await.unwrap();
+        for id in 0..MAX_STORED {
+            store
+                .insert(json!({"note":"newer", "submission_id":id}), now)
+                .await
+                .unwrap();
         }
         let kept = store.list(MAX_STORED + 1).await.unwrap();
         assert_eq!(kept.len(), MAX_STORED);
-        assert!(kept.iter().all(|r| r.payload == note("newer")));
+        assert!(kept.iter().all(|r| r.payload["note"] == "newer"));
     }
 
     /// Run with `SKYMUX_TEST_DATABASE_URL` pointing at PostgreSQL.
@@ -511,6 +541,7 @@ mod tests {
         }
 
         let store = ReportStore::new(Some(url.clone()));
+        check_retries(&store).await;
         assert!(
             store.list_all().await.unwrap().len() < MAX_STORED,
             "use a PostgreSQL database with room for one test report"
@@ -563,7 +594,7 @@ mod tests {
         purges
             .recv()
             .await
-            .ok_or_else(|| anyhow!("the initial report purge stopped"))?;
+            .ok_or_else(|| anyhow::anyhow!("the initial report purge stopped"))?;
 
         let expired_at = now_unix_secs() as i64 - MAX_AGE_SECS - 1;
         let fresh_at = now_unix_secs() as i64;
@@ -604,7 +635,7 @@ mod tests {
             purges
                 .recv()
                 .await
-                .ok_or_else(|| anyhow!("the scheduled report purge stopped"))?;
+                .ok_or_else(|| anyhow::anyhow!("the scheduled report purge stopped"))?;
             let after_purge = store.list_all().await?;
             Ok::<_, anyhow::Error>((
                 after_purge
