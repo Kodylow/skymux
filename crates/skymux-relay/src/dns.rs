@@ -463,4 +463,38 @@ mod tests {
         );
         assert_eq!(queries.load(Ordering::SeqCst), 0);
     }
+
+    #[tokio::test]
+    #[ignore = "release timing with a local resolver"]
+    async fn time_full_dns_cache() {
+        for (limit, count) in [(1024, 10000), (65536, 500)] {
+            let cache = DnsCache::with_resolver(
+                Duration::from_secs(60),
+                limit,
+                Box::new(|_| async { Ok(vec![IpAddr::from([192, 0, 2, 1])]) }.boxed()),
+            );
+            let names: Vec<_> = (0..limit + count)
+                .map(|i| format!("host{i}.example"))
+                .collect();
+            let expected = [SocketAddr::from(([192, 0, 2, 1], 443))];
+            for host in &names[..limit] {
+                assert_eq!(cache.resolve(host, 443).await.unwrap(), expected);
+            }
+            let start = Instant::now();
+            for host in &names[limit..] {
+                assert_eq!(cache.resolve(host, 443).await.unwrap(), expected);
+            }
+            let miss = start.elapsed();
+            let start = Instant::now();
+            for host in names[limit..].iter().rev().take(500).cycle().take(100000) {
+                assert_eq!(cache.resolve(host, 443).await.unwrap(), expected);
+            }
+            eprintln!(
+                "{limit} miss {} ns hit {} ns",
+                miss.as_nanos() / count as u128,
+                start.elapsed().as_nanos() / 100000
+            );
+            assert_eq!(cache.inner.state().entries.len(), limit);
+        }
+    }
 }
