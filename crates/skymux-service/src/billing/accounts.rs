@@ -61,29 +61,32 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 impl BillingService {
     /// Looks up an account using the shared short-lived cache and in-flight coalescing.
     pub async fn account(self: &Arc<Self>, anon_id_hash: &str) -> Result<AnonAccountRecord> {
-        let lookup = {
-            let mut cache = lock(&self.access_cache);
-            if let Some(record) = cache.fresh(anon_id_hash, now_unix_secs()) {
-                return Ok(record);
-            }
-            match cache.lookups.get(anon_id_hash) {
-                Some((_, lookup)) => lookup.clone(),
-                None => {
-                    let id = cache.next_lookup;
-                    cache.next_lookup += 1;
-                    let lookup = self.clone().look_up(anon_id_hash.to_string(), id);
-                    let lookup = lookup.boxed().shared();
-                    let entry = (id, lookup.clone());
-                    cache.lookups.insert(anon_id_hash.to_string(), entry);
-                    // Finishes for the others even if the connection that started it goes away.
-                    tokio::spawn(lookup.clone());
-                    lookup
+        loop {
+            let lookup = {
+                let mut cache = lock(&self.access_cache);
+                if let Some(record) = cache.fresh(anon_id_hash, now_unix_secs()) {
+                    return Ok(record);
                 }
+                match cache.lookups.get(anon_id_hash) {
+                    Some((_, lookup)) => lookup.clone(),
+                    None => {
+                        let id = cache.next_lookup;
+                        cache.next_lookup += 1;
+                        let lookup = self.clone().look_up(anon_id_hash.to_string(), id);
+                        let lookup = lookup.boxed().shared();
+                        let entry = (id, lookup.clone());
+                        cache.lookups.insert(anon_id_hash.to_string(), entry);
+                        // Finishes for the others even if the connection that started it goes away.
+                        tokio::spawn(lookup.clone());
+                        lookup
+                    }
+                }
+            };
+            match lookup.await {
+                LookupOutcome::Found(record) => return Ok(record),
+                LookupOutcome::Failed(error) => return Err(anyhow!("{error}")),
+                LookupOutcome::Invalidated => continue,
             }
-        };
-        match lookup.await {
-            LookupOutcome::Found(record) => Ok(record),
-            LookupOutcome::Failed(error) => Err(anyhow!("{error}")),
         }
     }
 
@@ -113,20 +116,14 @@ impl BillingService {
     }
 
     async fn access(self: &Arc<Self>, anon_id_hash: &str) -> Access {
-        let now = now_unix_secs() as i64;
         match self.account(anon_id_hash).await {
-            Ok(record) => Access::known(record.active_until_unix.unwrap_or(0) > now),
+            Ok(record) => Access::known(record.is_active()),
             Err(e) => {
                 // A database hiccup must not cut off someone whose paid time we already saw.
                 warn!(error = %e, "could not check a pass; using the last known expiry");
                 let cache = lock(&self.access_cache);
                 let known = cache.entries.get(anon_id_hash);
-                if known.is_some_and(|entry| {
-                    entry
-                        .record
-                        .active_until_unix
-                        .is_some_and(|until| until > now)
-                }) {
+                if known.is_some_and(|entry| entry.record.is_active()) {
                     Access::Active
                 } else {
                     Access::Unknown
@@ -138,18 +135,25 @@ impl BillingService {
     async fn look_up(self: Arc<Self>, anon_id_hash: String, id: u64) -> LookupOutcome {
         let now = now_unix_secs();
         let answer = self.ledger.account(&anon_id_hash).await;
+        self.finish_lookup(&anon_id_hash, id, now, answer)
+    }
+
+    fn finish_lookup(
+        &self,
+        anon_id_hash: &str,
+        id: u64,
+        now: u64,
+        answer: Result<AnonAccountRecord>,
+    ) -> LookupOutcome {
         let mut cache = lock(&self.access_cache);
-        // A payment or refund during the lookup makes its answer too old to keep.
-        let current =
-            matches!(cache.lookups.get(&anon_id_hash), Some((latest, _)) if *latest == id);
-        if current {
-            cache.lookups.remove(&anon_id_hash);
+        // Removing the cache entry alone would still deliver the old answer to every waiter.
+        if !matches!(cache.lookups.get(anon_id_hash), Some((latest, _)) if *latest == id) {
+            return LookupOutcome::Invalidated;
         }
+        cache.lookups.remove(anon_id_hash);
         match answer {
             Ok(record) => {
-                if current {
-                    cache.insert(record.clone(), now);
-                }
+                cache.insert(record.clone(), now);
                 LookupOutcome::Found(record)
             }
             Err(e) => LookupOutcome::Failed(format!("{e:#}").into()),
@@ -264,29 +268,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refund_while_admission_and_status_wait_overrides_the_old_answer() {
+        let svc = Arc::new(BillingService::new_with_db_url(None));
+        let code = svc.sell_test_pass().await;
+        let hash = hash_anon_code(&code);
+        let before = svc.ledger.account(&hash).await.unwrap();
+        // Hold the database answer until admission and status have joined the lookup.
+        let (release, held) = tokio::sync::oneshot::channel();
+        let billing = svc.clone();
+        let key = hash.clone();
+        let lookup = async move {
+            held.await.unwrap();
+            billing.finish_lookup(&key, 1, now_unix_secs(), Ok(before))
+        };
+        lock(&svc.access_cache)
+            .lookups
+            .insert(hash.clone(), (1, lookup.boxed().shared()));
+        let waiting = futures_util::future::join(svc.admit(&code), svc.account(&hash));
+        tokio::pin!(waiting);
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        svc.refund_payment(&format!("pi_{hash}")).await.unwrap();
+        release.send(()).unwrap();
+        let (lease, status) = waiting.await;
+        assert_eq!(lease.err(), Some(PassDenied::Rejected));
+        assert!(!status.unwrap().is_active());
+    }
+
+    #[tokio::test]
     async fn an_answer_from_before_a_payment_is_not_kept() {
         let svc = Arc::new(BillingService::new_with_db_url(None));
-        let (_, hash) = svc.generate_anon_code().unwrap();
-        let active = AnonAccountRecord {
+        let code = svc.sell_test_pass().await;
+        let hash = hash_anon_code(&code);
+        let before = AnonAccountRecord {
             anon_id_hash: hash.clone(),
-            plan_tier: "flight_pass".to_string(),
-            active_until_unix: Some(now_unix_secs() as i64 + 600),
+            plan_tier: "free".to_string(),
+            active_until_unix: None,
         };
-        lock(&svc.access_cache).lookups.insert(
-            hash.clone(),
-            (
-                1,
-                futures_util::future::ready(LookupOutcome::Found(active))
-                    .boxed()
-                    .shared(),
-            ),
-        );
-        // The payment lets go of lookup 1, which is still running.
-        svc.forget_cached_access(&hash);
-        let outcome = svc.clone().look_up(hash.clone(), 1).await;
-        assert!(matches!(outcome, LookupOutcome::Found(r) if !r.is_active()));
-        let cache = lock(&svc.access_cache);
-        assert_eq!(cache.fresh(&hash, now_unix_secs()), None);
+        // The payment invalidated lookup 1. A new connection has already started lookup 2.
+        let newer = svc.clone().look_up(hash.clone(), 2).boxed().shared();
+        lock(&svc.access_cache)
+            .lookups
+            .insert(hash.clone(), (2, newer));
+        let outcome = svc.finish_lookup(&hash, 1, now_unix_secs(), Ok(before));
+        assert!(matches!(outcome, LookupOutcome::Invalidated));
+        assert_eq!(lock(&svc.access_cache).lookups[&hash].0, 2);
+        assert!(svc.admit(&code).await.is_ok());
     }
 
     #[tokio::test]

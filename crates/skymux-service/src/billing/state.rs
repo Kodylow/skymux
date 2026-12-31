@@ -60,6 +60,8 @@ pub(super) struct CachedAccount {
 pub(super) enum LookupOutcome {
     Found(AnonAccountRecord),
     Failed(Arc<str>),
+    /// A payment or refund superseded this read. Waiters need the current account.
+    Invalidated,
 }
 
 #[derive(Default)]
