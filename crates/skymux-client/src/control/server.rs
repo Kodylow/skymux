@@ -4,6 +4,7 @@ use super::routes::{handle_control_http, write_control_response};
 use super::state::ControlServerState;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncReadExt;
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
@@ -30,13 +31,20 @@ pub(crate) async fn run_control_server(
         } else if let Ok(place) = refusals.clone().try_acquire_owned() {
             tokio::spawn(async move {
                 let _place = place;
-                let refusal = write_control_response(
-                    &mut stream,
-                    "503 Service Unavailable",
-                    "application/json",
-                    &[("Retry-After", "1")],
-                    "{\"error\":\"too many concurrent connections\"}\n",
-                );
+                let refusal = async {
+                    write_control_response(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        "application/json",
+                        &[("Retry-After", "1")],
+                        "{\"error\":\"too many concurrent connections\"}\n",
+                    )
+                    .await?;
+                    // Closing with unread request bytes can reset the connection and
+                    // discard the 503. Drain after the write half closes, within the same deadline.
+                    tokio::io::copy(&mut stream.take(8192), &mut tokio::io::sink()).await?;
+                    Ok::<(), anyhow::Error>(())
+                };
                 let _ = tokio::time::timeout(Duration::from_millis(250), refusal).await;
             });
         }

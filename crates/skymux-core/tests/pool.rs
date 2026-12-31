@@ -1,14 +1,12 @@
 //! Carrier pool behaviour, driven by a scripted relay that controls every frame on the wire.
 
 use bytes::Bytes;
-use skymux_core::{CarrierPool, CarrierSnapshot, ExtraNetwork, MuxStream, PoolConfig, StreamEvent};
-use skymux_net::{
-    build_client_tls_config, build_server_tls_config, generate_mtls_pki, DeviceNetwork,
-};
+use skymux_core::{CarrierPool, CarrierSnapshot, MuxStream, PoolConfig, StreamEvent};
+use skymux_net::{build_client_tls_config, build_server_tls_config, generate_mtls_pki};
 use skymux_proto::flow::{Received, RecvHalf};
 use skymux_proto::session::is_counted;
 use skymux_proto::{
-    read_frame, write_frame, Frame, FrameType, Join, Network, Open, MAX_CHUNK_LEN, PROTO_MAGIC,
+    read_frame, write_frame, Frame, FrameType, Join, Open, MAX_CHUNK_LEN, PROTO_MAGIC,
 };
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
@@ -593,6 +591,9 @@ async fn a_quiet_pool_far_from_its_relay_finds_out_how_fast_uploads_are() {
 #[tokio::test]
 async fn second_network_connects_for_real_traffic_and_stops_at_its_limit() {
     let (relay, pool, mut carriers) = ScriptedRelay::with_pool(|_| {}).await;
+    use skymux_core::ExtraNetwork;
+    use skymux_net::DeviceNetwork;
+    use skymux_proto::Network;
     pool.set_extra_network(Some(ExtraNetwork {
         network: DeviceNetwork::Interface("lo".to_string()),
         allowance: 300_000,

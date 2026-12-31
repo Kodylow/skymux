@@ -162,7 +162,7 @@ impl Loader {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "linux"))]
     pub(super) fn for_tests(origin: OriginFetcher) -> Self {
         let headers = vec![("User-Agent".to_string(), "Test Mobi".to_string())];
         Self {
