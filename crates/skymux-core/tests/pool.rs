@@ -541,12 +541,14 @@ async fn reconnect_delay_grows_on_repeated_failure_and_resets_after_a_stable_con
         drop(carrier);
         wait_until(&pool, |c| c.is_empty()).await;
 
-        // Skip through the wait before the pool dials again, measuring it on the paused clock.
+        // A paused clock can jump to the dial timeout before the OS delivers
+        // the loopback connection. Keep real time while waiting for real I/O.
         let lost_at = Instant::now();
-        tokio::time::pause();
-        let (tcp, _) = relay.listener.accept().await.unwrap();
+        let (tcp, _) = tokio::time::timeout(WAIT, relay.listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
         delays.push(lost_at.elapsed());
-        tokio::time::resume();
         carrier = relay.handshake(tcp).await.unwrap();
         wait_until(&pool, |c| c.len() == 1).await;
     }

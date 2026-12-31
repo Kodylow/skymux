@@ -54,7 +54,10 @@ fn free_addr() -> String {
 /// Whether a relay answers here. An open port is not enough: it may be another test looking for a
 /// free one.
 fn is_relay(addr: &str) -> bool {
-    let Ok(mut conn) = TcpStream::connect(addr) else {
+    // A probe sent before bind can get no answer. Leave time to probe the live relay.
+    let Ok(mut conn) =
+        TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(250))
+    else {
         return false;
     };
     let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));

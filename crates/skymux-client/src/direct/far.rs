@@ -112,23 +112,32 @@ mod tests {
         let accel = Arc::new(DirectAccelerator::new());
         let at = SocketAddr::from(([127, 0, 0, 1], free_port().unwrap()));
         let listener = TcpListener::bind(at).await.unwrap();
-        let serving = tokio::spawn(accel.clone().serve_while_near(
-            listener,
-            at,
-            |listener| async move {
-                loop {
-                    let (browser, _) = listener.accept().await.unwrap();
-                    let _ = browser.readable().await;
-                }
-            },
-        ));
+        let (opened, mut listeners) = tokio::sync::mpsc::unbounded_channel();
+        let serving = tokio::spawn(
+            accel
+                .clone()
+                .serve_while_near(listener, at, move |listener| {
+                    let (active, closed) = tokio::sync::oneshot::channel::<()>();
+                    opened.send(closed).unwrap();
+                    async move {
+                        let _active = active;
+                        loop {
+                            let (browser, _) = listener.accept().await.unwrap();
+                            let _ = browser.readable().await;
+                        }
+                    }
+                }),
+        );
         let reaches = |wanted: bool| async move {
             loop {
-                // A probe racing the listener close can hang in the TCP handshake.
-                // Require an actual answer, with time for a fresh probe after the transition.
+                // macOS with net.inet.tcp.blackhole=2 silently drops connects to
+                // closed ports. We also verify the serving task let go of its listener.
                 let Ok(browser) =
                     tokio::time::timeout(Duration::from_millis(250), TcpStream::connect(at)).await
                 else {
+                    if cfg!(target_os = "macos") && !wanted {
+                        return;
+                    }
                     continue;
                 };
                 if let Ok(browser) = &browser {
@@ -152,13 +161,23 @@ mod tests {
             }
         };
         for _ in 0..2 {
+            let closed = listeners.recv().await.unwrap();
             go_far();
+            tokio::time::timeout(Duration::from_secs(5), closed)
+                .await
+                .unwrap()
+                .unwrap_err();
             within(reaches(false)).await.unwrap();
             assert!(TcpListener::bind(at).await.is_err(), "the port is free");
             accel.network_changed();
             within(reaches(true)).await.unwrap();
         }
+        let closed = listeners.recv().await.unwrap();
         go_far();
+        tokio::time::timeout(Duration::from_secs(5), closed)
+            .await
+            .unwrap()
+            .unwrap_err();
         within(reaches(false)).await.unwrap();
         accel.extension_is_there();
         within(reaches(true)).await.unwrap();
