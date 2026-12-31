@@ -124,7 +124,13 @@ mod tests {
         ));
         let reaches = |wanted: bool| async move {
             loop {
-                let browser = TcpStream::connect(at).await;
+                // A probe racing the listener close can hang in the TCP handshake.
+                // Require an actual answer, with time for a fresh probe after the transition.
+                let Ok(browser) =
+                    tokio::time::timeout(Duration::from_millis(250), TcpStream::connect(at)).await
+                else {
+                    continue;
+                };
                 if let Ok(browser) = &browser {
                     // It leaves nothing behind on the port, which would put off the next opening.
                     SockRef::from(browser)
