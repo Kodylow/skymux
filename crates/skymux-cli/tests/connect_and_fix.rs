@@ -75,7 +75,17 @@ fn start_relay(home: &Home) -> (Running, String) {
 }
 
 fn start_relay_with(home: &Home, env: &[(&str, &str)]) -> (Running, String) {
-    let mut started = None;
+    // macOS may still be checking the newly linked executable after spawn
+    // returns. Complete that first launch before timing any relay.
+    #[cfg(target_os = "macos")]
+    {
+        static FIRST_LAUNCH: std::sync::Once = std::sync::Once::new();
+        FIRST_LAUNCH.call_once(|| {
+            let version = home.output(&["--version"]);
+            assert!(version.status.success(), "{}", stderr(&version));
+        });
+    }
+    let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let addr = free_addr();
         let child = home
@@ -86,9 +96,6 @@ fn start_relay_with(home: &Home, env: &[(&str, &str)]) -> (Running, String) {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        // Time the relay from the first successful spawn. macOS can hold
-        // exec while checking a newly built binary, before any relay code runs.
-        let deadline = *started.get_or_insert_with(Instant::now) + Duration::from_secs(10);
         let mut relay = Running(child);
         // A relay that stops at once lost its port to another program, so try the next one.
         while relay.0.try_wait().unwrap().is_none() {
