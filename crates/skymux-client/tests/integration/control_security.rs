@@ -5,6 +5,30 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
+fn assert_sec_headers(raw: &[u8], label: &str) {
+    let resp = String::from_utf8_lossy(raw);
+    assert!(
+        resp.contains("X-Content-Type-Options: nosniff\r\n"),
+        "{label}: missing nosniff"
+    );
+    assert!(
+        resp.contains("X-Frame-Options: DENY\r\n"),
+        "{label}: missing X-Frame-Options"
+    );
+    assert!(
+        resp.contains("Referrer-Policy: no-referrer\r\n"),
+        "{label}: missing Referrer-Policy"
+    );
+    assert!(
+        resp.contains("Cache-Control: no-store\r\n"),
+        "{label}: missing Cache-Control"
+    );
+    assert!(
+        resp.contains("Content-Security-Policy: default-src 'none';"),
+        "{label}: missing CSP"
+    );
+}
+
 #[tokio::test]
 async fn control_server_blocks_dns_rebinding_hosts_and_cross_site_csrf() {
     let (tmp, pool) = start_test_pool("ctrl-csrf", EgressPolicy::default()).await;
@@ -21,30 +45,6 @@ async fn control_server_blocks_dns_rebinding_hosts_and_cross_site_csrf() {
         },
     )
     .await;
-
-    let assert_sec_headers = |raw: &[u8], label: &str| {
-        let resp = String::from_utf8_lossy(raw);
-        assert!(
-            resp.contains("X-Content-Type-Options: nosniff\r\n"),
-            "{label}: missing nosniff"
-        );
-        assert!(
-            resp.contains("X-Frame-Options: DENY\r\n"),
-            "{label}: missing X-Frame-Options"
-        );
-        assert!(
-            resp.contains("Referrer-Policy: no-referrer\r\n"),
-            "{label}: missing Referrer-Policy"
-        );
-        assert!(
-            resp.contains("Cache-Control: no-store\r\n"),
-            "{label}: missing Cache-Control"
-        );
-        assert!(
-            resp.contains("Content-Security-Policy: default-src 'none';"),
-            "{label}: missing CSP"
-        );
-    };
 
     // 1) DNS-rebinding / untrusted Host headers are rejected on all routes
     for bad_req in [
@@ -126,30 +126,6 @@ async fn control_server_enforces_rate_limit_connection_cap_and_total_header_dead
         },
     )
     .await;
-
-    let assert_sec_headers = |raw: &[u8], label: &str| {
-        let resp = String::from_utf8_lossy(raw);
-        assert!(
-            resp.contains("X-Content-Type-Options: nosniff\r\n"),
-            "{label}: missing nosniff"
-        );
-        assert!(
-            resp.contains("X-Frame-Options: DENY\r\n"),
-            "{label}: missing X-Frame-Options"
-        );
-        assert!(
-            resp.contains("Referrer-Policy: no-referrer\r\n"),
-            "{label}: missing Referrer-Policy"
-        );
-        assert!(
-            resp.contains("Cache-Control: no-store\r\n"),
-            "{label}: missing Cache-Control"
-        );
-        assert!(
-            resp.contains("Content-Security-Policy: default-src 'none';"),
-            "{label}: missing CSP"
-        );
-    };
 
     // 1) Trickling headers (Slowloris) must hit the single total header deadline,
     //    NOT reset a per-read timeout on every trickled byte.
