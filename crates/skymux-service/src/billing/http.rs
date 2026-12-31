@@ -221,41 +221,36 @@ async fn checkout(
     let Some(plan_tier) = request.get("plan_tier").and_then(Value::as_str) else {
         return error("400 Bad Request", "plan_tier is required");
     };
-    let existing = request
+    let Some(code) = request
         .get("account_code")
         .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let (raw_code, newly_generated) = match existing {
-        Some(code) if is_valid_anon_code_format(code) => (code.to_string(), false),
-        Some(_) => return error("400 Bad Request", INVALID_CODE),
-        None => match billing.generate_anon_code() {
-            Ok((code, _)) => (code, true),
-            Err(e) => {
-                warn!(error = %e, "could not generate an account code");
-                return error("500 Internal Server Error", TRY_AGAIN);
-            }
-        },
+        .filter(|c| is_valid_anon_code_format(c))
+    else {
+        return error("400 Bad Request", INVALID_CODE);
     };
-    let anon_id_hash = hash_anon_code(&raw_code);
+    let Some(attempt) = request
+        .get("attempt_id")
+        .and_then(Value::as_str)
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return error("400 Bad Request", "A checkout attempt ID is required.");
+    };
+    let anon_id_hash = hash_anon_code(code);
     let origin = public_origin(headers);
     match billing
-        .create_anonymous_checkout(&anon_id_hash, plan_tier, &origin)
+        .create_anonymous_checkout(&anon_id_hash, plan_tier, &origin, attempt)
         .await
     {
-        Ok((url, session_id)) => {
-            let mut body = json!({
+        Ok((url, session_id)) => (
+            "200 OK",
+            json!({
                 "ok": true,
                 "url": url,
                 "session_id": session_id,
                 "anon_id_prefix": &anon_id_hash[..12],
                 "zero_pii": true,
-            });
-            if newly_generated {
-                body["account_code"] = Value::String(raw_code);
-            }
-            ("200 OK", body)
-        }
+            }),
+        ),
         Err(CheckoutError::UnknownPlan) => error(
             "400 Bad Request",
             "That plan is no longer available. Reload the page and pick again.",

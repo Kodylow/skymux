@@ -251,6 +251,7 @@ impl BillingService {
         anon_id_hash: &str,
         plan_tier: &str,
         origin: &str,
+        attempt: &str,
     ) -> Result<(String, String), CheckoutError> {
         let creds = self.stripe.credentials().await?;
         check_ready_to_sell(&creds, self.ledger.is_durable(), is_replit_deployment())
@@ -297,9 +298,17 @@ impl BillingService {
             form.push(("customer_creation", "if_required"));
         }
 
+        // Scope browser retries to this account. A fresh attempt can buy another
+        // identical pass, even while the first one is still active.
+        let key = format!("checkout:{anon_id_hash}:{attempt}");
         let session = self
             .stripe
-            .post(&creds.secret_key, "/v1/checkout/sessions", &form, None)
+            .post(
+                &creds.secret_key,
+                "/v1/checkout/sessions",
+                &form,
+                Some(&key),
+            )
             .await?;
         let url = session
             .get("url")
