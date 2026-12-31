@@ -32,7 +32,10 @@ impl Home {
 
     fn skymux(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_skymux"));
-        cmd.args(args).env_clear().env("HOME", &self.0);
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("TOKIO_WORKER_THREADS", "2");
         cmd
     }
 
@@ -72,7 +75,7 @@ fn start_relay(home: &Home) -> (Running, String) {
 }
 
 fn start_relay_with(home: &Home, env: &[(&str, &str)]) -> (Running, String) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut started = None;
     loop {
         let addr = free_addr();
         let child = home
@@ -83,6 +86,9 @@ fn start_relay_with(home: &Home, env: &[(&str, &str)]) -> (Running, String) {
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
+        // Time the relay from the first successful spawn. macOS can hold
+        // exec while checking a newly built binary, before any relay code runs.
+        let deadline = *started.get_or_insert_with(Instant::now) + Duration::from_secs(10);
         let mut relay = Running(child);
         // A relay that stops at once lost its port to another program, so try the next one.
         while relay.0.try_wait().unwrap().is_none() {
