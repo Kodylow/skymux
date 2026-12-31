@@ -32,7 +32,10 @@ impl Home {
 
     fn skymux(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_skymux"));
-        cmd.args(args).env_clear().env("HOME", &self.0);
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("TOKIO_WORKER_THREADS", "2");
         cmd
     }
 
@@ -54,7 +57,10 @@ fn free_addr() -> String {
 /// Whether a relay answers here. An open port is not enough: it may be another test looking for a
 /// free one.
 fn is_relay(addr: &str) -> bool {
-    let Ok(mut conn) = TcpStream::connect(addr) else {
+    // A probe sent before bind can get no answer. Leave time to probe the live relay.
+    let Ok(mut conn) =
+        TcpStream::connect_timeout(&addr.parse().unwrap(), Duration::from_millis(250))
+    else {
         return false;
     };
     let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
@@ -69,6 +75,16 @@ fn start_relay(home: &Home) -> (Running, String) {
 }
 
 fn start_relay_with(home: &Home, env: &[(&str, &str)]) -> (Running, String) {
+    // macOS may still be checking the newly linked executable after spawn
+    // returns. Complete that first launch before timing any relay.
+    #[cfg(target_os = "macos")]
+    {
+        static FIRST_LAUNCH: std::sync::Once = std::sync::Once::new();
+        FIRST_LAUNCH.call_once(|| {
+            let version = home.output(&["--version"]);
+            assert!(version.status.success(), "{}", stderr(&version));
+        });
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let addr = free_addr();

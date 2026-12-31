@@ -39,10 +39,11 @@ pub enum Transport {
     PlainWs,
 }
 
-#[cfg(target_os = "linux")]
-type ThreadNs = Option<Namespace>;
 #[cfg(not(target_os = "linux"))]
-type ThreadNs = Option<std::convert::Infallible>;
+#[derive(Clone)]
+enum Namespace {}
+
+type ThreadNs = Option<Namespace>;
 
 pub struct Stack {
     // Field order matters: runtimes stop before the link they send packets over.

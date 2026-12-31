@@ -150,14 +150,16 @@ impl HostCongestionControl {
     pub fn detect() -> Self {
         let unknown = || "unknown".to_string();
         #[cfg(target_os = "linux")]
-        let skymux = tokio::net::TcpSocket::new_v4().map(|socket| {
-            use std::os::fd::AsRawFd;
-            select_bbr(socket.as_raw_fd())
-        });
+        let skymux = tokio::net::TcpSocket::new_v4()
+            .map(|socket| {
+                use std::os::fd::AsRawFd;
+                select_bbr(socket.as_raw_fd())
+            })
+            .unwrap_or_else(|_| unknown());
         #[cfg(not(target_os = "linux"))]
-        let skymux = std::io::Result::Ok(unknown());
+        let skymux = unknown();
         Self {
-            skymux: skymux.unwrap_or_else(|_| unknown()),
+            skymux,
             host_default: std::fs::read_to_string("/proc/sys/net/ipv4/tcp_congestion_control")
                 .map(|name| name.trim().to_string())
                 .unwrap_or_else(|_| unknown()),

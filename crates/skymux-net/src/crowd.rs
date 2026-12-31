@@ -19,20 +19,26 @@ use tokio::net::TcpStream;
 const LOOK_EVERY: Duration = Duration::from_millis(500);
 /// Looks in a row that have to agree. A queue of BBR's own making passes sooner, as does a pause of
 /// the radio.
+#[cfg(any(target_os = "linux", test))]
 const LOOKS: u32 = 3;
 /// How many times longer than its shortest a round trip has to be. BBR alone adds at most 1.9 of
 /// them while it starts up, and 1 later on.
+#[cfg(any(target_os = "linux", test))]
 const CROWDED: u32 = 3;
 /// How much longer at least. Below this, a short queue is enough to reach `CROWDED`.
+#[cfg(any(target_os = "linux", test))]
 const MIN_WAIT: Duration = Duration::from_millis(150);
 /// With a round trip below this many of the shortest, nobody fills the queue any more.
+#[cfg(any(target_os = "linux", test))]
 const EMPTY: u32 = 2;
 /// Of 100 packets, more than this many sent again means that the link loses packets. There Cubic
 /// would be several times slower.
+#[cfg(any(target_os = "linux", test))]
 const MAX_LOST: u32 = 2;
 
 /// What the system knows about a connection.
 #[derive(Clone, Copy, Default)]
+#[cfg(any(target_os = "linux", test))]
 struct Look {
     round_trip: Duration,
     shortest: Duration,
@@ -42,12 +48,14 @@ struct Look {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
+#[cfg(any(target_os = "linux", test))]
 enum Algorithm {
     Bbr,
     Cubic,
 }
 
 /// Decides which algorithm fits.
+#[cfg(any(target_os = "linux", test))]
 struct Crowd {
     using: Algorithm,
     last: Look,
@@ -55,6 +63,7 @@ struct Crowd {
     against: u32,
 }
 
+#[cfg(any(target_os = "linux", test))]
 impl Crowd {
     fn new() -> Self {
         Self {
@@ -121,6 +130,7 @@ impl CrowdWatch {
 pub struct CrowdStream {
     tcp: TcpStream,
     shared: Arc<Shared>,
+    #[cfg(target_os = "linux")]
     crowd: Crowd,
     /// `None` once there is nothing to decide, because the system has no BBR for example.
     next_look: Option<Instant>,
@@ -132,6 +142,7 @@ impl CrowdStream {
         let stream = Self {
             tcp,
             shared: shared.clone(),
+            #[cfg(target_os = "linux")]
             crowd: Crowd::new(),
             next_look: Some(Instant::now()),
         };

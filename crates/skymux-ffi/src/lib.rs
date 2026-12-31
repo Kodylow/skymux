@@ -193,15 +193,29 @@ mod tests {
 
     #[test]
     fn the_engine_closes_a_vpn_interface_on_stop_and_on_failure() {
-        use std::io::Read;
         use std::os::fd::IntoRawFd;
         use std::os::unix::net::UnixStream;
+        use tokio::io::AsyncReadExt;
 
         // Reads end of file only once every copy of the other end is closed.
-        fn assert_closed(mut peer: UnixStream) {
-            peer.set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                .unwrap();
-            assert_eq!(peer.read(&mut [0]).expect("still open"), 0);
+        fn assert_closed(peer: UnixStream) {
+            peer.set_nonblocking(true).unwrap();
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mut peer = tokio::net::UnixStream::from_std(peer).unwrap();
+                    let mut byte = [0];
+                    let read = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        peer.read(&mut byte),
+                    )
+                    .await
+                    .expect("still open")
+                    .unwrap();
+                    assert_eq!(read, 0);
+                });
         }
 
         let _guard = lock_ffi_tests();

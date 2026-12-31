@@ -192,6 +192,7 @@ fn outages(run: &PacketRun, interval: f64) -> (Vec<(u64, u64)>, f64) {
 
 /// One direction of a recording.
 #[derive(Debug, Clone)]
+#[cfg(any(test, target_os = "linux"))]
 pub struct Track {
     step: f64,
     /// Bytes per second.
@@ -204,6 +205,7 @@ pub struct Track {
     split_extra: f64,
 }
 
+#[cfg(any(test, target_os = "linux"))]
 impl Track {
     pub fn new(r: &Recording, down: bool) -> Self {
         let (rates, loss, outages) = if down {
@@ -299,6 +301,9 @@ mod tests {
         near(track.sent(0.090, 3000), 0.210);
         near(track.one_way(0.05), 0.05);
         near(track.one_way(0.15), 0.15);
+        near(track.one_way_split(0.15), 0.15);
+        assert_eq!(track.queue_bytes(), 96_000);
+        assert_eq!(track.split_bytes(), 256 << 10);
     }
 
     #[test]
