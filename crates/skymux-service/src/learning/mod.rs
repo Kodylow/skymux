@@ -19,7 +19,7 @@ use skymux_net::Signer;
 use skymux_proto::learning::{Note, LESSON_PURPOSE};
 use skymux_relay::{HttpRequest, HttpResponse};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant};
 use tokio::sync::{watch, Notify};
 use tracing::{info, warn};
@@ -46,10 +46,15 @@ struct State {
 pub struct Learning {
     rules: Rules,
     signer: Signer,
-    store: Store,
     state: Mutex<State>,
     lessons: watch::Sender<Bytes>,
-    decided: Notify,
+    decided: Arc<Notify>,
+}
+
+impl Drop for Learning {
+    fn drop(&mut self) {
+        self.decided.notify_one();
+    }
 }
 
 fn roll() -> f64 {
@@ -66,7 +71,6 @@ impl Learning {
         let learning = Arc::new(Self {
             rules,
             signer: Signer::new(secret.as_bytes(), LESSON_PURPOSE),
-            store: Store::new(db_url),
             state: Mutex::new(State {
                 coach: None,
                 unsaved: false,
@@ -75,9 +79,13 @@ impl Learning {
                 heard: HashMap::new(),
             }),
             lessons: watch::Sender::default(),
-            decided: Notify::new(),
+            decided: Arc::default(),
         });
-        tokio::spawn(learning.clone().keep());
+        tokio::spawn(Self::keep(
+            Arc::downgrade(&learning),
+            Store::new(db_url),
+            learning.decided.clone(),
+        ));
         learning
     }
 
@@ -85,50 +93,78 @@ impl Learning {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn keep(self: Arc<Self>) {
-        let coach = loop {
-            match self.store.load().await {
-                Ok(coach) => break coach,
-                Err(error) => warn!(%error, "cannot load what was learned; trying again"),
-            }
-            tokio::time::sleep(SAVE_EVERY).await;
-        };
-        {
-            let mut state = self.lock();
-            let mut coach = coach.unwrap_or_default();
-            coach.plan(&mut roll);
-            state.coach = Some(coach);
-            self.teach(&mut state);
-        }
-        let mut repeat = tokio::time::interval(REPEAT);
-        repeat.tick().await;
-        loop {
-            tokio::select! {
-                () = tokio::time::sleep(SAVE_EVERY) => {}
-                () = self.decided.notified() => {}
-                _ = repeat.tick() => self.teach(&mut self.lock()),
-            }
-            let to_save = {
-                let mut state = self.lock();
-                let now = Instant::now();
-                let recent = |at: &Instant| now - *at < self.rules.between_results;
-                state.heard.retain(|_, at| recent(at));
-                if let Some(coach) = &mut state.coach {
-                    coach.forget_old(now_unix_secs());
+    async fn keep(owner: Weak<Self>, store: Store, decided: Arc<Notify>) {
+        while owner.strong_count() != 0 {
+            let (writer, coach) = loop {
+                match store.load().await {
+                    Ok(coach) => break coach,
+                    Err(error) => warn!(%error, "cannot load what was learned; trying again"),
                 }
-                let rested = |at| now - at >= self.rules.between_lessons;
-                if state.untold && state.told.is_none_or(rested) {
-                    self.teach(&mut state);
+                tokio::select! {
+                    () = tokio::time::sleep(SAVE_EVERY) => {}
+                    () = decided.notified() => {}
                 }
-                let unsaved = std::mem::take(&mut state.unsaved);
-                state.coach.clone().filter(|_| unsaved)
+                if owner.strong_count() == 0 {
+                    return;
+                }
             };
-            if let Some(coach) = to_save {
-                if let Err(error) = self.store.save(&coach).await {
-                    warn!(%error, "cannot save what was learned; trying again");
-                    self.lock().unsaved = true;
+            {
+                let Some(this) = owner.upgrade() else {
+                    return;
+                };
+                let mut state = this.lock();
+                let mut coach = coach.unwrap_or_default();
+                coach.plan(&mut roll);
+                state.coach = Some(coach);
+                this.teach(&mut state);
+            }
+            let mut repeat = tokio::time::interval(REPEAT);
+            repeat.tick().await;
+            loop {
+                let repeat_due = tokio::select! {
+                    () = tokio::time::sleep(SAVE_EVERY) => false,
+                    () = decided.notified() => false,
+                    _ = repeat.tick() => true,
+                };
+                let Some(this) = owner.upgrade() else {
+                    return;
+                };
+                if writer.closed() {
+                    break;
+                }
+                let to_save = {
+                    let mut state = this.lock();
+                    let now = Instant::now();
+                    let recent = |at: &Instant| now - *at < this.rules.between_results;
+                    state.heard.retain(|_, at| recent(at));
+                    if let Some(coach) = &mut state.coach {
+                        coach.forget_old(now_unix_secs());
+                    }
+                    let rested = |at| now - at >= this.rules.between_lessons;
+                    if repeat_due || (state.untold && state.told.is_none_or(rested)) {
+                        this.teach(&mut state);
+                    }
+                    let unsaved = std::mem::take(&mut state.unsaved);
+                    state.coach.clone().filter(|_| unsaved)
+                };
+                if let Some(coach) = to_save {
+                    if let Err(error) = writer.save(&coach).await {
+                        warn!(%error, "cannot save what was learned; trying again");
+                        if writer.closed() {
+                            break;
+                        }
+                        this.lock().unsaved = true;
+                    }
                 }
             }
+            if let Some(this) = owner.upgrade() {
+                let mut state = this.lock();
+                state.coach = None;
+                state.heard.clear();
+                this.lessons.send_replace(Bytes::new());
+            }
+            drop(writer);
+            tokio::time::sleep(SAVE_EVERY).await;
         }
     }
 
