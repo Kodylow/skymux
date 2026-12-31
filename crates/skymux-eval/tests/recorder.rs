@@ -165,6 +165,19 @@ async fn times_whole_transfers_and_saves_the_record() {
     assert!(path.is_file());
     assert_eq!(saved.len(), 1, "a damaged file doesn't hide the others");
     assert_eq!(saved[0].context["note"], "test");
+    let mut other = r.clone();
+    other.context = serde_json::json!({"note":"same second"});
+    let (again, second) = std::thread::scope(|threads| {
+        let again = threads.spawn(|| store::save(&dir, &r).unwrap());
+        let second = store::save(&dir, &other).unwrap();
+        (again.join().unwrap(), second)
+    });
+    assert_eq!(path, again);
+    assert_ne!(path, second);
+    let saved = store::load_all(&dir).unwrap();
+    assert_eq!(saved.len(), 2);
+    assert!(saved.iter().any(|record| record.context == r.context));
+    assert!(saved.iter().any(|record| record.context == other.context));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
