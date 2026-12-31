@@ -4,7 +4,7 @@ use crate::owner::Owner;
 use anyhow::{anyhow, Result};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use rustls::{ClientConfig, RootCertStore};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -44,7 +44,9 @@ struct DnsEntry {
 struct DnsState {
     /// How many more names each person may look up now.
     shares: HashMap<Owner, Weak<Semaphore>>,
-    entries: HashMap<String, DnsEntry>,
+    entries: HashMap<Arc<str>, DnsEntry>,
+    /// One record per answer, so eviction never scans live hosts under the shared lock.
+    by_age: BTreeSet<(Instant, Arc<str>)>,
     /// Lookups in progress. A host leaves this map as soon as its lookup finishes.
     inflight: HashMap<String, SharedLookup>,
 }
@@ -237,7 +239,15 @@ impl DnsInner {
                 Ok(ips) => {
                     let ips: Arc<[IpAddr]> = ips.into();
                     if inner.retains_answers() {
-                        state.insert(host, ips.clone(), inner.max_entries, inner.ttl);
+                        state.insert(
+                            host,
+                            DnsEntry {
+                                ips: ips.clone(),
+                                resolved_at: Instant::now(),
+                            },
+                            inner.max_entries,
+                            inner.ttl,
+                        );
                     }
                     Ok(ips)
                 }
@@ -253,28 +263,28 @@ impl DnsInner {
 }
 
 impl DnsState {
-    fn insert(&mut self, host: String, ips: Arc<[IpAddr]>, max_entries: usize, ttl: Duration) {
-        if !self.entries.contains_key(&host) && self.entries.len() >= max_entries {
-            self.entries.retain(|_, e| e.resolved_at.elapsed() < ttl);
-            while self.entries.len() >= max_entries {
-                let Some(oldest) = self
-                    .entries
-                    .iter()
-                    .min_by_key(|(_, e)| e.resolved_at)
-                    .map(|(host, _)| host.clone())
-                else {
-                    break;
-                };
-                self.entries.remove(&oldest);
+    fn insert(&mut self, host: String, entry: DnsEntry, max_entries: usize, ttl: Duration) {
+        let host = if let Some((name, old)) = self.entries.remove_entry(host.as_str()) {
+            // A refresh moves the name to the back without consuming another slot.
+            self.by_age.remove(&(old.resolved_at, name.clone()));
+            name
+        } else {
+            if self.entries.len() >= max_entries {
+                // All answers have the same TTL, so expired answers form a prefix.
+                while let Some((at, name)) = self.by_age.first() {
+                    if self.entries.len() < max_entries
+                        && entry.resolved_at.duration_since(*at) < ttl
+                    {
+                        break;
+                    }
+                    self.entries.remove(name);
+                    self.by_age.pop_first();
+                }
             }
-        }
-        self.entries.insert(
-            host,
-            DnsEntry {
-                ips,
-                resolved_at: Instant::now(),
-            },
-        );
+            Arc::from(host)
+        };
+        self.by_age.insert((entry.resolved_at, host.clone()));
+        self.entries.insert(host, entry);
     }
 }
 
@@ -317,6 +327,42 @@ mod tests {
             !state.entries.contains_key("a.example"),
             "oldest entry should be evicted"
         );
+    }
+
+    #[test]
+    fn refreshing_a_full_cache_protects_the_new_answer_from_eviction() {
+        let mut state = DnsState::default();
+        let start = Instant::now();
+        for (host, n) in [("a", 1), ("b", 2), ("a", 3), ("c", 4)] {
+            let ips = Arc::from([IpAddr::from([192, 0, 2, n])]);
+            let resolved_at = start + Duration::from_secs(n.into());
+            state.insert(
+                host.into(),
+                DnsEntry { ips, resolved_at },
+                2,
+                Duration::from_secs(60),
+            );
+        }
+        assert_eq!(&*state.entries["a"].ips, &[IpAddr::from([192, 0, 2, 3])]);
+        assert!(state.entries.contains_key("c"));
+        assert!(!state.entries.contains_key("b"));
+        assert_eq!(state.by_age.len(), 2);
+    }
+
+    #[test]
+    fn eviction_removes_all_expired_answers_and_keeps_live_ones() {
+        let mut state = DnsState::default();
+        let start = Instant::now();
+        for (host, seconds) in [("a", 0), ("b", 0), ("c", 1), ("d", 60)] {
+            let entry = DnsEntry {
+                ips: Arc::from([IpAddr::from([192, 0, 2, 1])]),
+                resolved_at: start + Duration::from_secs(seconds),
+            };
+            state.insert(host.into(), entry, 3, Duration::from_secs(60));
+        }
+        assert_eq!(state.entries.len(), 2);
+        assert!(state.entries.contains_key("c") && state.entries.contains_key("d"));
+        assert_eq!(state.by_age.len(), 2);
     }
 
     /// The first answer takes 5 seconds, later ones none. Returns how long the lookup took.
@@ -410,7 +456,9 @@ mod tests {
         assert_eq!(queries.load(Ordering::SeqCst), 1);
         {
             let state = cache.inner.state();
-            assert!(state.entries.is_empty() && state.inflight.is_empty());
+            assert!(
+                state.entries.is_empty() && state.by_age.is_empty() && state.inflight.is_empty()
+            );
         }
         cache.resolve("example.com", 443).await.unwrap();
         assert_eq!(queries.load(Ordering::SeqCst), 2);
@@ -462,5 +510,39 @@ mod tests {
             vec!["[::1]:443".parse().unwrap()]
         );
         assert_eq!(queries.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "release timing with a local resolver"]
+    async fn time_full_dns_cache() {
+        for (limit, count) in [(1024, 10000), (65536, 500)] {
+            let cache = DnsCache::with_resolver(
+                Duration::from_secs(60),
+                limit,
+                Box::new(|_| async { Ok(vec![IpAddr::from([192, 0, 2, 1])]) }.boxed()),
+            );
+            let names: Vec<_> = (0..limit + count)
+                .map(|i| format!("host{i}.example"))
+                .collect();
+            let expected = [SocketAddr::from(([192, 0, 2, 1], 443))];
+            for host in &names[..limit] {
+                assert_eq!(cache.resolve(host, 443).await.unwrap(), expected);
+            }
+            let start = Instant::now();
+            for host in &names[limit..] {
+                assert_eq!(cache.resolve(host, 443).await.unwrap(), expected);
+            }
+            let miss = start.elapsed();
+            let start = Instant::now();
+            for host in names[limit..].iter().rev().take(500).cycle().take(100000) {
+                assert_eq!(cache.resolve(host, 443).await.unwrap(), expected);
+            }
+            eprintln!(
+                "{limit} miss {} ns hit {} ns",
+                miss.as_nanos() / count as u128,
+                start.elapsed().as_nanos() / 100000
+            );
+            assert_eq!(cache.inner.state().entries.len(), limit);
+        }
     }
 }
