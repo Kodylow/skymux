@@ -270,6 +270,123 @@ async fn only_a_phone_asks_the_wifi_about_a_site_that_gave_no_answer() {
 }
 
 #[tokio::test]
+async fn a_cut_off_near_site_recovers_while_the_relay_is_still_opening() {
+    // Slow-opening relay: accepts TCP immediately, delays the WebSocket 101 so the carrier stays
+    // opening while the near site cuts off the direct connection and triggers fallback to the relay.
+    let relay_addr = SocketAddr::from(([127, 0, 0, 1], free_port().unwrap()));
+    let config = RelayConfig {
+        listen_addr: relay_addr.to_string(),
+        egress_policy: EgressPolicy {
+            allow_loopback: true,
+            allow_private: false,
+            allowed_ports: None,
+        },
+        ..RelayConfig::default()
+    };
+    let mut relay_fut = Box::pin(run_ws_relay(config, TOKEN.to_string(), Arc::new(NoApp)));
+    let started = std::future::poll_fn(|cx| Poll::Ready(relay_fut.as_mut().poll(cx))).await;
+    assert!(matches!(started, Poll::Pending));
+    tokio::spawn(relay_fut);
+
+    let gate = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate_addr = gate.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut client, _)) = gate.accept().await {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                if let Ok(mut upstream) = TcpStream::connect(relay_addr).await {
+                    let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+                }
+            });
+        }
+    });
+
+    let address: Option<IpAddr> = Some("127.0.0.1".parse().unwrap());
+    let direct = Arc::new(DirectAccelerator::with_answer(address).allow_loopback());
+    let pool = relay_at(gate_addr);
+    let mut traffic = AppTraffic::new(Some(pool.clone()), direct).relay_any_port();
+    traffic.nearer = Some(Nearer::pretending(FAR_RELAY));
+    let traffic = Arc::new(traffic);
+
+    let refuses = Arc::new(AtomicBool::new(true));
+    let port = tls_site(Arc::clone(&refuses)).await;
+    // Mark HOST as near so `dial_nearer` takes the `AppConn::Near` path without waiting for relay.
+    let trial = traffic
+        .nearer
+        .as_ref()
+        .unwrap()
+        .trial(&pool, HOST, port)
+        .unwrap();
+    traffic.nearer.as_ref().unwrap().note(&trial, true);
+
+    assert!(!pool.is_connected().await);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (ours, _) = listener.accept().await.unwrap();
+    let task = tokio::spawn(async move { traffic.carry(ours, HOST, port).await });
+
+    app.write_all(HELLO).await.unwrap();
+    let mut answer = [0; ANSWER.len()];
+    tokio::time::timeout(Duration::from_secs(10), app.read_exact(&mut answer))
+        .await
+        .expect("no answer after near-site refusal during opening carrier")
+        .unwrap();
+    assert_eq!(answer, ANSWER);
+    drop(app);
+    let _ = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("carry task hung")
+        .expect("carry task panicked");
+}
+
+#[tokio::test]
+async fn a_near_site_wins_without_waiting_for_a_stalled_relay_upgrade() {
+    // Stalled relay: accepts TCP immediately (so open_timed returns EarlyRelay) and never answers
+    // the WebSocket upgrade. A nearby site must win its direct race immediately instead of waiting
+    // for the 2s RELAY_WAIT fallback timeout.
+    let stalled = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let stalled_addr = stalled.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = stalled.accept().await {
+            held.push(sock);
+        }
+    });
+
+    let address: Option<IpAddr> = Some("127.0.0.1".parse().unwrap());
+    let direct = Arc::new(DirectAccelerator::with_answer(address).allow_loopback());
+    let pool = relay_at(stalled_addr);
+    let mut traffic = AppTraffic::new(Some(pool), direct.clone()).relay_any_port();
+    traffic.nearer = Some(Nearer::pretending(FAR_RELAY));
+    let traffic = Arc::new(traffic);
+
+    let port = tls_site(Arc::default()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut app = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (ours, _) = listener.accept().await.unwrap();
+    tokio::spawn(async move { traffic.carry(ours, HOST, port).await });
+
+    let started = tokio::time::Instant::now();
+    app.write_all(HELLO).await.unwrap();
+    let mut answer = [0; ANSWER.len()];
+    tokio::time::timeout(Duration::from_secs(5), app.read_exact(&mut answer))
+        .await
+        .expect("no answer from nearby site")
+        .unwrap();
+    assert_eq!(answer, ANSWER);
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "nearby site waited for stalled relay upgrade instead of winning direct race: {elapsed:?}"
+    );
+    assert_eq!(direct.metrics().bytes_rx, ANSWER.len() as u64);
+}
+
+#[tokio::test]
 async fn chosen_sites_and_sign_in_pages_stay_off_the_relay_untested() {
     // Even an endless trial would have been over at once.
     let sites = Arc::new(DirectSites::new(&["chosen.example"]).unwrap());

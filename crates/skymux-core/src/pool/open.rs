@@ -90,6 +90,11 @@ impl CarrierPool {
         }
     }
 
+    /// Whether the relay has let some healthy carrier in.
+    pub async fn is_connected(&self) -> bool {
+        self.is_let_in().await
+    }
+
     /// Returns once the relay has let some carrier in, without hurrying anything along.
     pub async fn connected(&self) {
         loop {
